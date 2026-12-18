@@ -162,13 +162,13 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         bot = BotOrchestrator(sheets=self.sheets, router=router)
 
         reply1 = bot.handle_message("+919999999999", "Add book dentist appointment to Look Maxx irregular tasks")
-        self.assertIn("Book dentist appointment", reply1)
+        self.assertIn("Task Layout!F4", reply1)
         self.assertIn("LOG-0001", reply1)
         self.assertIn("Book dentist appointment", self.sheets.get_cell_value("Task Layout", "F4"))
 
         # Duplicate guard should not append a second copy
         reply_dup = bot.handle_message("+919999999999", "Add book dentist appointment to Look Maxx irregular tasks")
-        self.assertIn("Already present", reply_dup)
+        self.assertIn("Already up to date", reply_dup)
 
         # UNDO should cleanly restore previous cell value
         reply_undo = bot.handle_message("+919999999999", "undo")
@@ -220,11 +220,13 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         bot = BotOrchestrator(sheets=self.sheets, router=router)
 
         r1 = bot.handle_message("+91", "HDFC balance is now 3.5 lakh")
-        self.assertIn("350000", r1)
+        self.assertIn("Money Mgmg + Audit!B6", r1)
+        self.assertNotIn("328687", r1)  # Never leak existing sheet balance in chat
         self.assertEqual(self.sheets.get_cell_value("Money Mgmg + Audit", "B6"), "350000")
 
         r2 = bot.handle_message("+91", "Spent 2500 from HDFC")
-        self.assertIn("Rs 3,47,500", r2)
+        self.assertIn("Money Mgmg + Audit!B6", r2)
+        self.assertNotIn("3,47,500", r2)  # Privacy mode hides balances in chat
         self.assertEqual(self.sheets.get_cell_value("Money Mgmg + Audit", "B6"), "347500")
 
         # Two sequential undos should step back 347500 -> 350000 -> 328687
@@ -299,7 +301,8 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         self.assertIsNotNone(store.peek_active("+91"))
 
         done = bot.handle_message("+91", "Irregular")
-        self.assertIn("Dentist appointment", done)
+        self.assertIn("Task Layout!F4", done)
+        self.assertIn("Dentist appointment", self.sheets.get_cell_value("Task Layout", "F4"))
         self.assertIsNotNone(router.last_pending_context)
         self.assertIn("Add dentist appointment", router.last_pending_context or "")
         self.assertIsNone(store.peek_active("+91"))
@@ -340,12 +343,12 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         )
         bot = BotOrchestrator(sheets=self.sheets, router=router)
         money_reply = bot.handle_message("+91", "What is my net worth?")
-        self.assertIn("Rs 9,77,655", money_reply)
-        self.assertIn("Rs 2,34,490", money_reply)
+        self.assertIn("Privacy mode", money_reply)
+        self.assertNotIn("9,77,655", money_reply)
 
         task_reply = bot.handle_message("+91", "Show my Wealth Maxx tasks")
-        self.assertIn("Wealth Maxx", task_reply)
-        self.assertIn("spicejet refund", task_reply.lower())
+        self.assertIn("Privacy mode", task_reply)
+        self.assertNotIn("spicejet", task_reply.lower())
 
     def test_weekly_digest_content(self) -> None:
         digest = build_weekly_digest(self.sheets)

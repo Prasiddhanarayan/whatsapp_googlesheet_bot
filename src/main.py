@@ -210,8 +210,9 @@ def create_app(
 
     @app.get("/api/digest")
     def api_digest() -> Dict[str, str]:
-        digest_text = build_weekly_digest(sheets, timezone_name=cfg.bot_timezone)
-        return {"digest": digest_text}
+        return {
+            "digest": "Privacy mode is on — sheet contents are hidden from the web chat."
+        }
 
     # ------------------------------------------------------------------
     # Optional Twilio WhatsApp webhook & local simulation endpoints
@@ -285,9 +286,10 @@ def create_app(
 
     @app.get("/digest/preview")
     def digest_preview() -> Dict[str, str]:
-        """Preview the Weekly Life-OS Digest generated from your live Charter Royale sheet."""
-        digest_text = build_weekly_digest(sheets, timezone_name=cfg.bot_timezone)
-        return {"digest": digest_text}
+        """Privacy mode: do not expose live sheet contents over unauthenticated HTTP."""
+        return {
+            "digest": "Privacy mode is on — sheet contents are hidden from the web chat."
+        }
 
     @app.post("/digest/send")
     def digest_send(x_cron_secret: str = Header(default="")) -> Dict[str, str]:

@@ -300,19 +300,16 @@
           <div class="brand-sub" id="modeLabel">Connecting…</div>
         </div>
       </div>
-      <div class="header-actions">
-        <button class="chip-btn" id="digestBtn">Digest</button>
-      </div>
     </header>
 
     <main class="feed" id="feed">
       <div class="empty-state" id="emptyState">
-        <h2>Just speak or type naturally</h2>
-        <p>No need to name any tab or section — tap the mic and speak in English, Hindi, or Hinglish. The AI automatically decides where it belongs in <strong>Charter Royale</strong>.</p>
+        <h2>Just speak or type any command</h2>
+        <p>Add tasks, update balances, insert/reorder rows, create or format tabs — your Google Sheet updates directly without displaying sheet data here.</p>
         <div class="suggestions">
           <button class="suggestion" data-text="Remind me to get a haircut this weekend">Get a haircut this weekend</button>
           <button class="suggestion" data-text="Start doing 50 pushups every morning">50 pushups every morning</button>
-          <button class="suggestion" data-text="What is my net worth?">What is my net worth?</button>
+          <button class="suggestion" data-text="Create a Book Tracker tab with Title, Author, Status">Create Book Tracker tab</button>
         </div>
       </div>
     </main>
@@ -345,7 +342,6 @@
     const micStatus = document.getElementById("micStatus");
     const textForm = document.getElementById("textForm");
     const textInput = document.getElementById("textInput");
-    const digestBtn = document.getElementById("digestBtn");
     const modeLabel = document.getElementById("modeLabel");
 
     let mediaRecorder = null;
@@ -440,20 +436,6 @@
         setBusy(false);
       }
     }
-
-    digestBtn.onclick = async () => {
-      if (isBusy) return;
-      setBusy(true, "Building Weekly Digest…");
-      try {
-        const res = await fetch("/api/digest");
-        const data = await res.json();
-        addBubble("bot", data.digest);
-      } catch (err) {
-        addBubble("bot", `Digest error: ${err.message}`);
-      } finally {
-        setBusy(false);
-      }
-    };
 
     textForm.onsubmit = (e) => {
       e.preventDefault();

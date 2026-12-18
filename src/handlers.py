@@ -80,7 +80,8 @@ def _format_number_for_sheet(val: float) -> str:
 
 
 def _why_line(action: SheetAction) -> str:
-    return f"\nWhy: {action.reasoning}" if action.reasoning else ""
+    # Privacy mode: keep chat confirmations concise without echoing sheet context.
+    return ""
 
 
 def handle_append_to_cell(
@@ -94,7 +95,7 @@ def handle_append_to_cell(
     prev = sheets.get_cell_value(tab, cell_ref)
     existing_lines = [line.strip() for line in prev.splitlines() if line.strip()]
     if any(line.lower() == item.lower() for line in existing_lines):
-        return f"Already present in {tab}!{cell_ref}: '{item}'."
+        return f"Already up to date in *{tab}!{cell_ref}*."
 
     new_val = f"{prev.rstrip()}\n{item}" if prev.strip() else item
     sheets.set_cell_value(
@@ -112,15 +113,8 @@ def handle_append_to_cell(
         new_value=new_val,
         original_message=original_message,
     )
-    where = (
-        f"{action.row_label} -> {action.col_header}"
-        if (action.row_label and action.col_header)
-        else f"{tab}!{cell_ref}"
-    )
-    return (
-        f"Added to *{where}* ({tab}!{cell_ref}):\n• {item}"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
-    )
+    where = f"{tab}!{cell_ref}"
+    return f"Added item to *{where}*.\n[{log.log_id} · Reply UNDO to revert]"
 
 
 def handle_update_cell(
@@ -137,10 +131,8 @@ def handle_update_cell(
             current_num = 0.0
         updated_num = current_num + action.numeric_delta
         new_val = _format_number_for_sheet(updated_num)
-        summary_change = f"{format_inr(current_num)} -> {format_inr(updated_num)}"
     else:
         new_val = str(action.content or "").strip()
-        summary_change = f"{prev or '(empty)'} -> {new_val}"
 
     sheets.set_cell_value(
         tab,
@@ -156,11 +148,7 @@ def handle_update_cell(
         new_value=new_val,
         original_message=original_message,
     )
-    label = action.row_label or f"{tab}!{cell_ref}"
-    return (
-        f"Updated *{label}* ({tab}!{cell_ref}): {summary_change}"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
-    )
+    return f"Updated *{tab}!{cell_ref}*.\n[{log.log_id} · Reply UNDO to revert]"
 
 
 def handle_clear_cell(
@@ -202,10 +190,7 @@ def handle_append_row(
         new_value=joined,
         original_message=original_message,
     )
-    return (
-        f"Added row {row_num} in *{tab}*: {joined}"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
-    )
+    return f"Added row {row_num} in *{tab}*.\n[{log.log_id} · Reply UNDO to revert]"
 
 
 def handle_insert_row(
@@ -226,10 +211,7 @@ def handle_insert_row(
         new_value=joined,
         original_message=original_message,
     )
-    return (
-        f"Inserted row {row_idx} in *{tab}*: {joined}"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
-    )
+    return f"Inserted row {row_idx} in *{tab}*.\n[{log.log_id} · Reply UNDO to revert]"
 
 
 def handle_delete_row(
@@ -242,7 +224,6 @@ def handle_delete_row(
         return "Blocked for safety: refused to delete the header row (Row 1) of Task Layout."
 
     prev_values = sheets.get_row_values(tab, row_idx)
-    preview = " | ".join(v for v in prev_values[:3] if v.strip()) or f"Row {row_idx}"
     sheets.delete_row(tab, row_idx)
 
     log = sheets.log_action(
@@ -253,10 +234,7 @@ def handle_delete_row(
         new_value="",
         original_message=original_message,
     )
-    return (
-        f"Deleted row {row_idx} from *{tab}* ({preview})"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
-    )
+    return f"Deleted row {row_idx} from *{tab}*.\n[{log.log_id} · Reply UNDO to restore]"
 
 
 def handle_move_row(
@@ -269,8 +247,6 @@ def handle_move_row(
     if src == dest:
         return f"Row {src} in *{tab}* is already in that position."
 
-    row_vals = sheets.get_row_values(tab, src)
-    label = (row_vals[0].strip() if row_vals else "") or action.row_label or f"Row {src}"
     sheets.move_row(tab, src, dest)
 
     log = sheets.log_action(
@@ -281,10 +257,7 @@ def handle_move_row(
         new_value=str(dest),
         original_message=original_message,
     )
-    return (
-        f"Moved *{label}* in *{tab}* from Row {src} to Row {dest}"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
-    )
+    return f"Moved row {src} -> row {dest} in *{tab}*.\n[{log.log_id} · Reply UNDO to revert]"
 
 
 def handle_create_tab(
@@ -655,7 +628,7 @@ def handle_remove_item(
             kept.append(line)
 
     if not removed:
-        return f"Couldn't find '{action.content}' in {tab}!{cell_ref}."
+        return f"No matching item found in *{tab}!{cell_ref}*."
 
     new_val = "\n".join(kept)
     sheets.set_cell_value(
@@ -672,10 +645,7 @@ def handle_remove_item(
         new_value=new_val,
         original_message=original_message,
     )
-    return (
-        f"Removed from *{tab}!{cell_ref}*: '{removed[0]}'"
-        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
-    )
+    return f"Removed matching item from *{tab}!{cell_ref}*.\n[{log.log_id} · Reply UNDO to restore]"
 
 
 def handle_undo_last(sheets: BaseSheetsClient) -> str:
@@ -687,7 +657,7 @@ def handle_undo_last(sheets: BaseSheetsClient) -> str:
     if entry.action in (IntentType.APPEND_ROW.value, IntentType.INSERT_ROW.value) and entry.cell_or_row.startswith("ROW:"):
         row_num = int(entry.cell_or_row.split(":", 1)[1])
         sheets.delete_row(entry.tab, row_num)
-        reverted_desc = f"deleted row {row_num} in {entry.tab} ({entry.new_value})"
+        reverted_desc = f"deleted row {row_num} in {entry.tab}"
     elif entry.action == IntentType.DELETE_ROW.value and entry.cell_or_row.startswith("ROW:"):
         row_num = int(entry.cell_or_row.split(":", 1)[1])
         restored_vals = json.loads(entry.previous_value) if entry.previous_value else [""]
@@ -830,7 +800,10 @@ class BotOrchestrator:
             if action.intent == IntentType.UNDO_LAST:
                 return handle_undo_last(self.sheets)
             if action.intent == IntentType.QUERY:
-                return execute_query(action, self.sheets)
+                return (
+                    "Privacy mode is on — sheet contents are not shown in chat. "
+                    "Open Google Sheets directly to view your data."
+                )
             if action.intent == IntentType.CLARIFY:
                 question = (
                     action.clarify_question

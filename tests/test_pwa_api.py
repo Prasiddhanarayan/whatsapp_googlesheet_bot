@@ -69,7 +69,8 @@ class TestMobileVoicePWA(unittest.TestCase):
 
         r_ok = self.client.post("/api/message", json={"message": "What is my net worth?"})
         self.assertEqual(r_ok.status_code, 200)
-        self.assertIn("Rs 9,77,655", r_ok.json()["reply"])
+        self.assertIn("Privacy mode", r_ok.json()["reply"])
+        self.assertNotIn("9,77,655", r_ok.json()["reply"])
         self.assertFalse(r_ok.json()["can_undo"])
 
     def test_voice_upload_updates_sheet_and_one_tap_undo_reverts(self) -> None:
@@ -92,7 +93,8 @@ class TestMobileVoicePWA(unittest.TestCase):
     def test_digest_endpoint(self) -> None:
         r = self.client.get("/api/digest")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("Charter Royale Weekly Digest", r.json()["digest"])
+        self.assertIn("Privacy mode", r.json()["digest"])
+        self.assertNotIn("9,77,655", r.json()["digest"])
 
     def test_audio_mime_normalization(self) -> None:
         self.assertEqual(normalize_audio_mime_type("audio/webm;codecs=opus"), "audio/webm")
