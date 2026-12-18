@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: whatsapp-sheets-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn src.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GOOGLE_SHEET_ID
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: APP_ACCESS_PIN
+        sync: false
+      - key: BOT_TIMEZONE
+        value: Asia/Kolkata
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: ALLOWED_PHONE_NUMBER
+        sync: false
+      - key: VERIFY_TWILIO_SIGNATURE
+        value: "false"

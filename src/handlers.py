@@ -1,0 +1,506 @@
+"""Layout-aware & full structural action handlers, _Bot_Log undo rollback, and clarification store."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Dict, Optional, Protocol
+
+from src.models import IntentType, SheetAction
+from src.query_engine import execute_query, format_inr, parse_number
+from src.sheets_client import BaseSheetsClient, FormulaProtectedError, index_to_col_letter
+
+
+@dataclass
+class PendingClarification:
+    """Short-lived session context when the bot asks a clarifying question."""
+
+    original_message: str
+    clarify_question: str
+    created_at: float
+
+    def to_prompt_context(self) -> str:
+        return (
+            f"Previous user message: {self.original_message!r}\n"
+            f"Bot asked: {self.clarify_question!r}"
+        )
+
+
+class ClarificationStore:
+    """In-memory per-sender pending clarification store with automatic TTL expiration."""
+
+    def __init__(self, ttl_seconds: int = 300) -> None:
+        self.ttl_seconds = ttl_seconds
+        self._store: Dict[str, PendingClarification] = {}
+
+    def set(self, sender: str, original_message: str, clarify_question: str) -> None:
+        self._store[sender] = PendingClarification(
+            original_message=original_message,
+            clarify_question=clarify_question,
+            created_at=time.time(),
+        )
+
+    def pop_active(self, sender: str) -> Optional[PendingClarification]:
+        item = self._store.pop(sender, None)
+        if item is None:
+            return None
+        if (time.time() - item.created_at) > self.ttl_seconds:
+            return None
+        return item
+
+    def peek_active(self, sender: str) -> Optional[PendingClarification]:
+        item = self._store.get(sender)
+        if item is None:
+            return None
+        if (time.time() - item.created_at) > self.ttl_seconds:
+            self._store.pop(sender, None)
+            return None
+        return item
+
+
+class RouterProtocol(Protocol):
+    """Protocol for any router (GeminiRouter or a test stub)."""
+
+    def route(
+        self,
+        user_message: str,
+        sheets: BaseSheetsClient,
+        *,
+        pending_context: Optional[str] = None,
+    ) -> SheetAction:
+        ...
+
+
+def _format_number_for_sheet(val: float) -> str:
+    """Format whole numbers without trailing .0 so Google Sheets stores clean integers."""
+    if float(val).is_integer():
+        return str(int(val))
+    return f"{val:.2f}"
+
+
+def _why_line(action: SheetAction) -> str:
+    return f"\nWhy: {action.reasoning}" if action.reasoning else ""
+
+
+def handle_append_to_cell(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Append a newline-separated item into a multi-line cell (e.g. Task Layout!F4)."""
+    tab = action.target_tab or ""
+    cell_ref = (action.cell_ref or "").upper()
+    item = (action.content or "").strip()
+
+    prev = sheets.get_cell_value(tab, cell_ref)
+    existing_lines = [line.strip() for line in prev.splitlines() if line.strip()]
+    if any(line.lower() == item.lower() for line in existing_lines):
+        return f"Already present in {tab}!{cell_ref}: '{item}'."
+
+    new_val = f"{prev.rstrip()}\n{item}" if prev.strip() else item
+    sheets.set_cell_value(tab, cell_ref, new_val)
+
+    log = sheets.log_action(
+        action=IntentType.APPEND_TO_CELL.value,
+        tab=tab,
+        cell_or_row=cell_ref,
+        previous_value=prev,
+        new_value=new_val,
+        original_message=original_message,
+    )
+    where = (
+        f"{action.row_label} -> {action.col_header}"
+        if (action.row_label and action.col_header)
+        else f"{tab}!{cell_ref}"
+    )
+    return (
+        f"Added to *{where}* ({tab}!{cell_ref}):\n• {item}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_update_cell(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Set or adjust a single cell (with Formula Guard and deterministic delta math)."""
+    tab = action.target_tab or ""
+    cell_ref = (action.cell_ref or "").upper()
+
+    prev = sheets.get_cell_value(tab, cell_ref)
+    if action.numeric_delta is not None:
+        current_num = parse_number(prev)
+        if current_num is None:
+            current_num = 0.0
+        updated_num = current_num + action.numeric_delta
+        new_val = _format_number_for_sheet(updated_num)
+        summary_change = f"{format_inr(current_num)} -> {format_inr(updated_num)}"
+    else:
+        new_val = str(action.content or "").strip()
+        summary_change = f"{prev or '(empty)'} -> {new_val}"
+
+    sheets.set_cell_value(tab, cell_ref, new_val)
+    log = sheets.log_action(
+        action=IntentType.UPDATE_CELL.value,
+        tab=tab,
+        cell_or_row=cell_ref,
+        previous_value=prev,
+        new_value=new_val,
+        original_message=original_message,
+    )
+    label = action.row_label or f"{tab}!{cell_ref}"
+    return (
+        f"Updated *{label}* ({tab}!{cell_ref}): {summary_change}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_clear_cell(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Clear a cell cleanly while recording its previous value for Undo."""
+    tab = action.target_tab or ""
+    cell_ref = (action.cell_ref or "").upper()
+    prev = sheets.get_cell_value(tab, cell_ref)
+    sheets.set_cell_value(tab, cell_ref, "")
+    log = sheets.log_action(
+        action=IntentType.CLEAR_CELL.value,
+        tab=tab,
+        cell_or_row=cell_ref,
+        previous_value=prev,
+        new_value="",
+        original_message=original_message,
+    )
+    return (
+        f"Cleared *{tab}!{cell_ref}*"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
+    )
+
+
+def handle_append_row(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Append a new row to a list/table tab and record row index for rollback."""
+    tab = action.target_tab or ""
+    values = action.row_values or []
+    row_num = sheets.append_row(tab, values)
+    joined = " | ".join(str(v) for v in values if str(v).strip())
+
+    log = sheets.log_action(
+        action=IntentType.APPEND_ROW.value,
+        tab=tab,
+        cell_or_row=f"ROW:{row_num}",
+        previous_value="",
+        new_value=joined,
+        original_message=original_message,
+    )
+    return (
+        f"Added row {row_num} in *{tab}*: {joined}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_insert_row(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Insert a brand-new row at an exact 1-based position (shifting existing rows down)."""
+    tab = action.target_tab or ""
+    row_idx = int(action.row_index or 1)
+    values = action.row_values or []
+    sheets.insert_row(tab, row_idx, values)
+    joined = " | ".join(str(v) for v in values if str(v).strip())
+
+    log = sheets.log_action(
+        action=IntentType.INSERT_ROW.value,
+        tab=tab,
+        cell_or_row=f"ROW:{row_idx}",
+        previous_value="",
+        new_value=joined,
+        original_message=original_message,
+    )
+    return (
+        f"Inserted row {row_idx} in *{tab}*: {joined}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_delete_row(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Delete an entire row while saving its full JSON snapshot so Undo restores it cleanly."""
+    tab = action.target_tab or ""
+    row_idx = int(action.row_index or 1)
+    if row_idx == 1 and tab.lower() == "task layout":
+        return "Blocked for safety: refused to delete the header row (Row 1) of Task Layout."
+
+    prev_values = sheets.get_row_values(tab, row_idx)
+    preview = " | ".join(v for v in prev_values[:3] if v.strip()) or f"Row {row_idx}"
+    sheets.delete_row(tab, row_idx)
+
+    log = sheets.log_action(
+        action=IntentType.DELETE_ROW.value,
+        tab=tab,
+        cell_or_row=f"ROW:{row_idx}",
+        previous_value=json.dumps(prev_values),
+        new_value="",
+        original_message=original_message,
+    )
+    return (
+        f"Deleted row {row_idx} from *{tab}* ({preview})"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
+    )
+
+
+def handle_move_row(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Reorder an existing row from source_row_index to row_index."""
+    tab = action.target_tab or ""
+    src = int(action.source_row_index or 1)
+    dest = int(action.row_index or 1)
+    if src == dest:
+        return f"Row {src} in *{tab}* is already in that position."
+
+    row_vals = sheets.get_row_values(tab, src)
+    label = (row_vals[0].strip() if row_vals else "") or action.row_label or f"Row {src}"
+    sheets.move_row(tab, src, dest)
+
+    log = sheets.log_action(
+        action=IntentType.MOVE_ROW.value,
+        tab=tab,
+        cell_or_row=f"MOVE:{src}->{dest}",
+        previous_value=str(src),
+        new_value=str(dest),
+        original_message=original_message,
+    )
+    return (
+        f"Moved *{label}* in *{tab}* from Row {src} to Row {dest}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_create_tab(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Create a new worksheet tab (optionally with header row)."""
+    title = (action.new_tab_name or "").strip()
+    headers = action.row_values or None
+    sheets.create_tab(title, headers=headers)
+    header_desc = f" with columns: {', '.join(headers)}" if headers else ""
+
+    log = sheets.log_action(
+        action=IntentType.CREATE_TAB.value,
+        tab=title,
+        cell_or_row=f"TAB:{title}",
+        previous_value="",
+        new_value=", ".join(headers) if headers else "",
+        original_message=original_message,
+    )
+    return (
+        f"Created new tab *{title}*{header_desc}"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_rename_tab(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Rename an existing tab."""
+    old_title = (action.target_tab or "").strip()
+    new_title = (action.new_tab_name or "").strip()
+    sheets.rename_tab(old_title, new_title)
+
+    log = sheets.log_action(
+        action=IntentType.RENAME_TAB.value,
+        tab=new_title,
+        cell_or_row=f"TAB:{new_title}",
+        previous_value=old_title,
+        new_value=new_title,
+        original_message=original_message,
+    )
+    return (
+        f"Renamed tab *{old_title}* -> *{new_title}*"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_add_column(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Add a new column header to Row 1 of a tab."""
+    tab = (action.target_tab or "").strip()
+    header = (action.col_header or "").strip()
+    col_idx = sheets.add_column(tab, header)
+    col_letter = index_to_col_letter(col_idx)
+
+    log = sheets.log_action(
+        action=IntentType.ADD_COLUMN.value,
+        tab=tab,
+        cell_or_row=f"COL:{col_idx}",
+        previous_value="",
+        new_value=header,
+        original_message=original_message,
+    )
+    return (
+        f"Added column *{header}* ({tab}!{col_letter}1)"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_remove_item(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Remove a matching bullet line from a multi-line cell while preserving other lines."""
+    tab = action.target_tab or ""
+    cell_ref = (action.cell_ref or "").upper()
+    needle = (action.content or "").strip().lower()
+
+    prev = sheets.get_cell_value(tab, cell_ref)
+    lines = [line for line in prev.splitlines() if line.strip()]
+    kept = []
+    removed = []
+    for line in lines:
+        if needle in line.lower() and not removed:
+            removed.append(line.strip())
+        else:
+            kept.append(line)
+
+    if not removed:
+        return f"Couldn't find '{action.content}' in {tab}!{cell_ref}."
+
+    new_val = "\n".join(kept)
+    sheets.set_cell_value(tab, cell_ref, new_val)
+    log = sheets.log_action(
+        action=IntentType.REMOVE_ITEM.value,
+        tab=tab,
+        cell_or_row=cell_ref,
+        previous_value=prev,
+        new_value=new_val,
+        original_message=original_message,
+    )
+    return (
+        f"Removed from *{tab}!{cell_ref}*: '{removed[0]}'"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
+    )
+
+
+def handle_undo_last(sheets: BaseSheetsClient) -> str:
+    """Revert the most recent non-reverted edit (cell OR structural) recorded in '_Bot_Log'."""
+    entry = sheets.get_last_active_log()
+    if entry is None:
+        return "Nothing to undo — no active bot edits found in _Bot_Log."
+
+    if entry.action in (IntentType.APPEND_ROW.value, IntentType.INSERT_ROW.value) and entry.cell_or_row.startswith("ROW:"):
+        row_num = int(entry.cell_or_row.split(":", 1)[1])
+        sheets.delete_row(entry.tab, row_num)
+        reverted_desc = f"deleted row {row_num} in {entry.tab} ({entry.new_value})"
+    elif entry.action == IntentType.DELETE_ROW.value and entry.cell_or_row.startswith("ROW:"):
+        row_num = int(entry.cell_or_row.split(":", 1)[1])
+        restored_vals = json.loads(entry.previous_value) if entry.previous_value else [""]
+        sheets.insert_row(entry.tab, row_num, restored_vals)
+        reverted_desc = f"restored deleted row {row_num} in {entry.tab}"
+    elif entry.action == IntentType.MOVE_ROW.value and entry.cell_or_row.startswith("MOVE:"):
+        parts = entry.cell_or_row.split(":", 1)[1].split("->")
+        orig_src, moved_dest = int(parts[0]), int(parts[1])
+        sheets.move_row(entry.tab, moved_dest, orig_src)
+        reverted_desc = f"moved row back from Row {moved_dest} to Row {orig_src} in {entry.tab}"
+    elif entry.action == IntentType.CREATE_TAB.value:
+        sheets.delete_tab(entry.tab)
+        reverted_desc = f"deleted newly created tab '{entry.tab}'"
+    elif entry.action == IntentType.RENAME_TAB.value:
+        sheets.rename_tab(entry.tab, entry.previous_value)
+        reverted_desc = f"renamed tab '{entry.tab}' back to '{entry.previous_value}'"
+    elif entry.action == IntentType.ADD_COLUMN.value and entry.cell_or_row.startswith("COL:"):
+        col_idx = int(entry.cell_or_row.split(":", 1)[1])
+        sheets.delete_column(entry.tab, col_idx)
+        reverted_desc = f"removed column {index_to_col_letter(col_idx)} from {entry.tab}"
+    else:
+        sheets.set_cell_value(
+            entry.tab,
+            entry.cell_or_row,
+            entry.previous_value,
+            allow_formula_overwrite=False,
+        )
+        reverted_desc = f"restored {entry.tab}!{entry.cell_or_row}"
+
+    if entry.log_row_number is not None:
+        sheets.mark_log_reverted(entry.log_row_number)
+
+    return f"Undid {entry.log_id}: {reverted_desc}."
+
+
+class BotOrchestrator:
+    """End-to-end message processor tying together clarification memory, router, and handlers."""
+
+    def __init__(
+        self,
+        *,
+        sheets: BaseSheetsClient,
+        router: RouterProtocol,
+        clarifications: Optional[ClarificationStore] = None,
+    ) -> None:
+        self.sheets = sheets
+        self.router = router
+        self.clarifications = clarifications or ClarificationStore()
+
+    def handle_message(self, sender: str, message_text: str) -> str:
+        """Process a single incoming text/transcript and return the reply."""
+        text = (message_text or "").strip()
+        if not text:
+            return "I received an empty message. Speak or type what you'd like to update or ask!"
+
+        pending = self.clarifications.pop_active(sender)
+        pending_ctx = pending.to_prompt_context() if pending else None
+        effective_original = (
+            f"{pending.original_message} -> {text}" if pending else text
+        )
+
+        action = self.router.route(text, self.sheets, pending_context=pending_ctx)
+        return self.execute_action(
+            sender=sender,
+            action=action,
+            original_message=effective_original,
+        )
+
+    def execute_action(
+        self, *, sender: str, action: SheetAction, original_message: str
+    ) -> str:
+        """Execute a validated SheetAction safely against Google Sheets."""
+        try:
+            if action.intent == IntentType.APPEND_TO_CELL:
+                return handle_append_to_cell(action, self.sheets, original_message)
+            if action.intent == IntentType.UPDATE_CELL:
+                return handle_update_cell(action, self.sheets, original_message)
+            if action.intent == IntentType.CLEAR_CELL:
+                return handle_clear_cell(action, self.sheets, original_message)
+            if action.intent == IntentType.APPEND_ROW:
+                return handle_append_row(action, self.sheets, original_message)
+            if action.intent == IntentType.INSERT_ROW:
+                return handle_insert_row(action, self.sheets, original_message)
+            if action.intent == IntentType.DELETE_ROW:
+                return handle_delete_row(action, self.sheets, original_message)
+            if action.intent == IntentType.MOVE_ROW:
+                return handle_move_row(action, self.sheets, original_message)
+            if action.intent == IntentType.CREATE_TAB:
+                return handle_create_tab(action, self.sheets, original_message)
+            if action.intent == IntentType.RENAME_TAB:
+                return handle_rename_tab(action, self.sheets, original_message)
+            if action.intent == IntentType.ADD_COLUMN:
+                return handle_add_column(action, self.sheets, original_message)
+            if action.intent == IntentType.REMOVE_ITEM:
+                return handle_remove_item(action, self.sheets, original_message)
+            if action.intent == IntentType.UNDO_LAST:
+                return handle_undo_last(self.sheets)
+            if action.intent == IntentType.QUERY:
+                return execute_query(action, self.sheets)
+            if action.intent == IntentType.CLARIFY:
+                question = (
+                    action.clarify_question
+                    or "Could you clarify which tab or update you meant?"
+                )
+                self.clarifications.set(sender, original_message, question)
+                return question
+        except FormulaProtectedError as exc:
+            return f"Blocked for safety: {exc}"
+        except (KeyError, ValueError, IndexError) as exc:
+            return f"Sheet operation could not be completed: {exc}"
+
+        return "Unsupported action requested."

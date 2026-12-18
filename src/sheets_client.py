@@ -1,0 +1,749 @@
+"""Google Sheets client with live multi-tab schema introspection, formula guard, and _Bot_Log audit trail."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from src.models import AuditLogEntry
+
+BOT_LOG_TAB = "_Bot_Log"
+BOT_LOG_HEADERS = [
+    "Log_ID",
+    "Timestamp",
+    "Action",
+    "Tab",
+    "Cell_Or_Row",
+    "Previous_Value",
+    "New_Value",
+    "Original_Message",
+    "Reverted",
+]
+
+A1_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+
+
+class FormulaProtectedError(Exception):
+    """Raised when an edit tries to overwrite a live Google Sheets formula cell."""
+
+
+def col_letter_to_index(col_letters: str) -> int:
+    """Convert 1-based Excel/Sheets column letters ('A' -> 1, 'Z' -> 26, 'AA' -> 27)."""
+    result = 0
+    for ch in col_letters.upper():
+        result = result * 26 + (ord(ch) - ord("A") + 1)
+    return result
+
+
+def index_to_col_letter(col_idx: int) -> str:
+    """Convert 1-based column index (1 -> 'A', 27 -> 'AA') to letters."""
+    letters: List[str] = []
+    n = col_idx
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters.append(chr(ord("A") + rem))
+    return "".join(reversed(letters))
+
+
+def parse_a1(cell_ref: str) -> Tuple[int, int]:
+    """Parse an A1 reference like 'F4' into 1-based (row, col)."""
+    m = A1_RE.match(cell_ref.strip())
+    if not m:
+        raise ValueError(f"Invalid A1 cell reference: {cell_ref!r}")
+    col_str, row_str = m.groups()
+    return int(row_str), col_letter_to_index(col_str)
+
+
+class BaseSheetsClient(ABC):
+    """Abstract interface shared by the live gspread client and the in-memory test client."""
+
+    @abstractmethod
+    def list_tabs(self) -> List[str]:
+        """Return all worksheet titles in the spreadsheet."""
+
+    @abstractmethod
+    def get_all_values(self, tab: str, *, include_formulas: bool = False) -> List[List[str]]:
+        """Return a 2D list of evaluated values (or raw formulas when include_formulas=True)."""
+
+    @abstractmethod
+    def get_cell_value(self, tab: str, cell_ref: str) -> str:
+        """Return the evaluated display value of a single cell."""
+
+    @abstractmethod
+    def get_cell_raw(self, tab: str, cell_ref: str) -> str:
+        """Return the raw user-entered string (including leading '=' for formulas)."""
+
+    @abstractmethod
+    def set_cell_value(
+        self,
+        tab: str,
+        cell_ref: str,
+        value: Any,
+        *,
+        allow_formula_overwrite: bool = False,
+    ) -> None:
+        """Write a single cell after checking the formula guard."""
+
+    @abstractmethod
+    def append_row(self, tab: str, values: Sequence[Any]) -> int:
+        """Append a row to the bottom of a tab and return its 1-based row number."""
+
+    @abstractmethod
+    def insert_row(self, tab: str, row_num: int, values: Sequence[Any]) -> None:
+        """Insert a new row at the 1-based row_num, shifting existing rows down."""
+
+    @abstractmethod
+    def delete_row(self, tab: str, row_num: int) -> None:
+        """Delete a 1-based row from a tab."""
+
+    @abstractmethod
+    def get_row_values(self, tab: str, row_num: int) -> List[str]:
+        """Return all cell values for a 1-based row."""
+
+    @abstractmethod
+    def move_row(self, tab: str, source_row: int, dest_row: int) -> None:
+        """Move a 1-based row from source_row to dest_row (final 1-based position)."""
+
+    @abstractmethod
+    def create_tab(self, title: str, headers: Optional[Sequence[str]] = None) -> None:
+        """Create a new worksheet tab with optional header row."""
+
+    @abstractmethod
+    def rename_tab(self, old_title: str, new_title: str) -> None:
+        """Rename an existing worksheet tab."""
+
+    @abstractmethod
+    def delete_tab(self, title: str) -> None:
+        """Delete a worksheet tab (used for undoing CREATE_TAB)."""
+
+    @abstractmethod
+    def add_column(self, tab: str, header: str) -> int:
+        """Append a new column header on row 1 and return its 1-based column index."""
+
+    @abstractmethod
+    def delete_column(self, tab: str, col_idx: int) -> None:
+        """Delete a 1-based column (used for undoing ADD_COLUMN)."""
+
+    def _guard_formula(
+        self, tab: str, cell_ref: str, *, allow_formula_overwrite: bool = False
+    ) -> None:
+        """Prevent accidental overwriting of formula cells like SUM or Net Worth."""
+        if allow_formula_overwrite:
+            return
+        raw = self.get_cell_raw(tab, cell_ref)
+        if isinstance(raw, str) and raw.strip().startswith("="):
+            raise FormulaProtectedError(
+                f"Refused to overwrite formula cell {tab}!{cell_ref} ({raw}). "
+                "Update the underlying input cell instead so formulas stay intact."
+            )
+
+    def log_action(
+        self,
+        *,
+        action: str,
+        tab: str,
+        cell_or_row: str,
+        previous_value: str,
+        new_value: str,
+        original_message: str,
+    ) -> AuditLogEntry:
+        """Append an edit record to '_Bot_Log' and return the AuditLogEntry."""
+        existing = self.get_all_values(BOT_LOG_TAB)
+        next_num = max(len(existing), 1)
+        log_id = f"LOG-{next_num:04d}"
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        row_values = [
+            log_id,
+            ts,
+            action,
+            tab,
+            cell_or_row,
+            previous_value,
+            new_value,
+            original_message,
+            "FALSE",
+        ]
+        row_num = self.append_row(BOT_LOG_TAB, row_values)
+        return AuditLogEntry(
+            log_id=log_id,
+            timestamp=ts,
+            action=action,
+            tab=tab,
+            cell_or_row=cell_or_row,
+            previous_value=previous_value,
+            new_value=new_value,
+            original_message=original_message,
+            reverted=False,
+            log_row_number=row_num,
+        )
+
+    def get_last_active_log(self) -> Optional[AuditLogEntry]:
+        """Return the most recent non-reverted entry from '_Bot_Log', or None."""
+        rows = self.get_all_values(BOT_LOG_TAB)
+        for idx in range(len(rows) - 1, 0, -1):
+            row = rows[idx]
+            if not row or not row[0].strip():
+                continue
+            padded = list(row) + [""] * (len(BOT_LOG_HEADERS) - len(row))
+            reverted = padded[8].strip().upper() == "TRUE"
+            if not reverted:
+                return AuditLogEntry(
+                    log_id=padded[0],
+                    timestamp=padded[1],
+                    action=padded[2],
+                    tab=padded[3],
+                    cell_or_row=padded[4],
+                    previous_value=padded[5],
+                    new_value=padded[6],
+                    original_message=padded[7],
+                    reverted=False,
+                    log_row_number=idx + 1,
+                )
+        return None
+
+    def mark_log_reverted(self, log_row_number: int) -> None:
+        """Mark a '_Bot_Log' row as reverted so subsequent UNDOs step back further."""
+        self.set_cell_value(
+            BOT_LOG_TAB, f"I{log_row_number}", "TRUE", allow_formula_overwrite=True
+        )
+
+    def build_workbook_schema_prompt(self, exclude_tabs: Sequence[str] = (BOT_LOG_TAB,)) -> str:
+        """Inspect all live tabs and produce a compact schema map for the LLM router."""
+        sections: List[str] = []
+        for tab in self.list_tabs():
+            if tab in exclude_tabs:
+                continue
+            values = self.get_all_values(tab, include_formulas=False)
+            formulas = self.get_all_values(tab, include_formulas=True)
+            sections.append(self._summarize_tab_schema(tab, values, formulas))
+        return "\n\n".join(sections)
+
+    def _summarize_tab_schema(
+        self, tab: str, values: List[List[str]], formulas: List[List[str]]
+    ) -> str:
+        """Build a concise, exact coordinate map of a single tab for schema-aware routing."""
+        lines = [f"### TAB: {tab}"]
+        if not values:
+            lines.append("  (empty tab)")
+            return "\n".join(lines)
+
+        # Detect matrix-style Task Layout (Row 1 headers + Column A row labels)
+        if tab.lower() == "task layout":
+            headers = values[0]
+            col_map = ", ".join(
+                f"{index_to_col_letter(i + 1)}={h.strip()}"
+                for i, h in enumerate(headers)
+                if h.strip()
+            )
+            lines.append("  Layout: 2D Matrix (Rows=Life Segments, Columns=Goal/Task Buckets; newline-separated bullets inside each cell)")
+            lines.append(f"  Columns: {col_map}")
+            lines.append("  Rows (use APPEND_TO_CELL to add a task/goal or REMOVE_ITEM to cross one off):")
+            for r_idx, row in enumerate(values[1:], start=2):
+                label = row[0].strip() if row else ""
+                if label:
+                    reg_preview = " / ".join(
+                        x.strip() for x in (row[4] if len(row) > 4 else "").splitlines() if x.strip()
+                    )[:90]
+                    irreg_preview = " / ".join(
+                        x.strip() for x in (row[5] if len(row) > 5 else "").splitlines() if x.strip()
+                    )[:90]
+                    goal_preview = " / ".join(
+                        x.strip() for x in (row[3] if len(row) > 3 else "").splitlines() if x.strip()
+                    )[:80]
+                    lines.append(
+                        f"    Row {r_idx}: {label} | Cells: B{r_idx}(2030), C{r_idx}(1yr), D{r_idx}(DecGoal), E{r_idx}(Regular), F{r_idx}(Irregular)"
+                    )
+                    lines.append(
+                        f"      Current examples -> DecGoal: [{goal_preview}] | Regular: [{reg_preview}] | Irregular: [{irreg_preview}]"
+                    )
+            return "\n".join(lines)
+
+        # Detect financial ledger layout (Money Mgmg + Audit)
+        if "money" in tab.lower():
+            lines.append("  Layout: Financial Ledger (Column A=Account/Asset/Card Name, Column B=Amount in INR, Column C=Available Limit)")
+            lines.append("  Rules: Credit card balances in B10:B13 are stored as NEGATIVE numbers (e.g. -73100). NEVER edit [FORMULA] cells.")
+            for r_idx, row in enumerate(values[:35], start=1):
+                if not any(str(c).strip() for c in row):
+                    continue
+                label = row[0].strip() if len(row) > 0 else ""
+                val_b = row[1].strip() if len(row) > 1 else ""
+                raw_b = (
+                    formulas[r_idx - 1][1].strip()
+                    if r_idx - 1 < len(formulas) and len(formulas[r_idx - 1]) > 1
+                    else ""
+                )
+                is_formula_b = raw_b.startswith("=")
+                if label and (val_b or raw_b):
+                    tag = " [READ-ONLY FORMULA]" if is_formula_b else " (editable)"
+                    lines.append(f"    Row {r_idx}: {label} -> B{r_idx}={val_b}{tag}")
+            return "\n".join(lines)
+
+        # Detect Therapy notes layout
+        if tab.lower() == "therapy":
+            lines.append("  Layout: Personal Mindset & Behavioural Cues")
+            if len(values) >= 2:
+                headers = ", ".join(
+                    f"{index_to_col_letter(i + 1)}3={h.strip()}"
+                    for i, h in enumerate(values[1])
+                    if h.strip()
+                )
+                lines.append(f"  Multi-line Cue Cells (APPEND_TO_CELL): {headers}")
+            lines.append("  Lists (APPEND_ROW): Col A rows 7-20 = 'Say to yourself' affirmations; rows 24+ Col A = 'Feel good stuff', Col B = 'Feel bad stuff'")
+            return "\n".join(lines)
+
+        # Generic fallback summary for any other tab (e.g. Goa Plan, Sheet206, or future tabs!)
+        lines.append("  Layout: General Table / Notes")
+        shown = 0
+        for r_idx, row in enumerate(values[:25], start=1):
+            non_empty = [
+                f"{index_to_col_letter(c_idx)}{r_idx}={str(val).strip()[:45]}"
+                for c_idx, val in enumerate(row[:7], start=1)
+                if str(val).strip()
+            ]
+            if non_empty:
+                lines.append(f"    Row {r_idx}: " + " | ".join(non_empty))
+                shown += 1
+                if shown >= 12:
+                    break
+        return "\n".join(lines)
+
+
+class GSpreadSheetsClient(BaseSheetsClient):
+    """Production Google Sheets client backed by gspread + Service Account credentials."""
+
+    def __init__(
+        self,
+        spreadsheet_id: str,
+        *,
+        service_account_file: str = "",
+        service_account_json: str = "",
+    ) -> None:
+        if not spreadsheet_id:
+            raise ValueError("GOOGLE_SHEET_ID is required.")
+        if not service_account_json and not service_account_file:
+            raise ValueError(
+                "Provide either GOOGLE_SERVICE_ACCOUNT_FILE or GOOGLE_SERVICE_ACCOUNT_JSON."
+            )
+        self._spreadsheet_id = spreadsheet_id
+        self._service_account_file = service_account_file
+        self._service_account_json = service_account_json
+        self._gc = None
+        self._spreadsheet_obj = None
+        self._schema_cache: Optional[Tuple[float, str]] = None
+
+    def build_workbook_schema_prompt(self, exclude_tabs: Sequence[str] = (BOT_LOG_TAB,)) -> str:
+        """Cache live workbook schema for 60 seconds so consecutive messages reply in ~2s."""
+        now = time.time()
+        if self._schema_cache and (now - self._schema_cache[0]) < 60.0:
+            return self._schema_cache[1]
+        schema = super().build_workbook_schema_prompt(exclude_tabs=exclude_tabs)
+        self._schema_cache = (now, schema)
+        return schema
+
+    @property
+    def _spreadsheet(self):
+        if self._spreadsheet_obj is None:
+            import gspread
+
+            if self._service_account_json:
+                creds_dict = json.loads(self._service_account_json)
+                self._gc = gspread.service_account_from_dict(creds_dict)
+            else:
+                self._gc = gspread.service_account(filename=self._service_account_file)
+            self._spreadsheet_obj = self._gc.open_by_key(self._spreadsheet_id)
+        return self._spreadsheet_obj
+
+    def _ws(self, tab: str):
+        return self._spreadsheet.worksheet(tab)
+
+    def list_tabs(self) -> List[str]:
+        return [ws.title for ws in self._spreadsheet.worksheets()]
+
+    def get_all_values(self, tab: str, *, include_formulas: bool = False) -> List[List[str]]:
+        ws = self._ws(tab)
+        if include_formulas:
+            raw = ws.get_all_values(value_render_option="FORMULA")
+        else:
+            raw = ws.get_all_values()
+        return [["" if c is None else str(c) for c in row] for row in raw]
+
+    def get_cell_value(self, tab: str, cell_ref: str) -> str:
+        ws = self._ws(tab)
+        val = ws.acell(cell_ref).value
+        return "" if val is None else str(val)
+
+    def get_cell_raw(self, tab: str, cell_ref: str) -> str:
+        ws = self._ws(tab)
+        val = ws.acell(cell_ref, value_render_option="FORMULA").value
+        return "" if val is None else str(val)
+
+    def set_cell_value(
+        self,
+        tab: str,
+        cell_ref: str,
+        value: Any,
+        *,
+        allow_formula_overwrite: bool = False,
+    ) -> None:
+        self._guard_formula(tab, cell_ref, allow_formula_overwrite=allow_formula_overwrite)
+        ws = self._ws(tab)
+        ws.update(range_name=cell_ref, values=[[value]], value_input_option="USER_ENTERED")
+        self._schema_cache = None
+
+    def append_row(self, tab: str, values: Sequence[Any]) -> int:
+        ws = self._ws(tab)
+        resp = ws.append_row(list(values), value_input_option="USER_ENTERED")
+        self._schema_cache = None
+        updated_range = resp.get("updates", {}).get("updatedRange", "")
+        match = re.search(r"![A-Za-z]+(\d+)", updated_range)
+        if match:
+            return int(match.group(1))
+        return len(ws.get_all_values())
+
+    def insert_row(self, tab: str, row_num: int, values: Sequence[Any]) -> None:
+        ws = self._ws(tab)
+        ws.insert_row(list(values), index=row_num, value_input_option="USER_ENTERED")
+        self._schema_cache = None
+
+    def delete_row(self, tab: str, row_num: int) -> None:
+        ws = self._ws(tab)
+        ws.delete_rows(row_num)
+        self._schema_cache = None
+
+    def get_row_values(self, tab: str, row_num: int) -> List[str]:
+        ws = self._ws(tab)
+        return ["" if v is None else str(v) for v in ws.row_values(row_num)]
+
+    def move_row(self, tab: str, source_row: int, dest_row: int) -> None:
+        if source_row == dest_row:
+            return
+        ws = self._ws(tab)
+        # Google Sheets MoveDimensionRequest uses 0-based start/end indices;
+        # when moving downward, destinationIndex is evaluated BEFORE removing the source row.
+        src_0 = source_row - 1
+        dest_0 = dest_row if dest_row > source_row else dest_row - 1
+        body = {
+            "requests": [
+                {
+                    "moveDimension": {
+                        "source": {
+                            "sheetId": ws.id,
+                            "dimension": "ROWS",
+                            "startIndex": src_0,
+                            "endIndex": src_0 + 1,
+                        },
+                        "destinationIndex": dest_0,
+                    }
+                }
+            ]
+        }
+        self._spreadsheet.batch_update(body)
+        self._schema_cache = None
+
+    def create_tab(self, title: str, headers: Optional[Sequence[str]] = None) -> None:
+        ws = self._spreadsheet.add_worksheet(title=title, rows=200, cols=15)
+        if headers:
+            ws.update(range_name="A1", values=[list(headers)], value_input_option="USER_ENTERED")
+        self._schema_cache = None
+
+    def rename_tab(self, old_title: str, new_title: str) -> None:
+        ws = self._ws(old_title)
+        ws.update_title(new_title)
+        self._schema_cache = None
+
+    def delete_tab(self, title: str) -> None:
+        ws = self._ws(title)
+        self._spreadsheet.del_worksheet(ws)
+        self._schema_cache = None
+
+    def add_column(self, tab: str, header: str) -> int:
+        ws = self._ws(tab)
+        row1 = ws.row_values(1)
+        col_idx = len(row1) + 1
+        if col_idx > ws.col_count:
+            ws.add_cols(col_idx - ws.col_count)
+        cell_ref = f"{index_to_col_letter(col_idx)}1"
+        ws.update(range_name=cell_ref, values=[[header]], value_input_option="USER_ENTERED")
+        self._schema_cache = None
+        return col_idx
+
+    def delete_column(self, tab: str, col_idx: int) -> None:
+        ws = self._ws(tab)
+        ws.delete_columns(col_idx)
+        self._schema_cache = None
+
+
+class InMemorySheetsClient(BaseSheetsClient):
+    """In-memory spreadsheet backend used for offline testing and local dry-run simulation."""
+
+    def __init__(
+        self,
+        tabs: Optional[Dict[str, List[List[str]]]] = None,
+        formulas: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> None:
+        self._tabs: Dict[str, List[List[str]]] = {}
+        for name, grid in (tabs or {}).items():
+            self._tabs[name] = [[str(cell) for cell in row] for row in grid]
+        if BOT_LOG_TAB not in self._tabs:
+            self._tabs[BOT_LOG_TAB] = [list(BOT_LOG_HEADERS)]
+        # Map of tab -> { "B18": "=sum(B4:B16)" }
+        self._formulas: Dict[str, Dict[str, str]] = {
+            k: dict(v) for k, v in (formulas or {}).items()
+        }
+
+    def _ensure_tab(self, tab: str) -> List[List[str]]:
+        if tab not in self._tabs:
+            raise KeyError(f"Worksheet not found: {tab!r}")
+        return self._tabs[tab]
+
+    def list_tabs(self) -> List[str]:
+        return list(self._tabs.keys())
+
+    def get_all_values(self, tab: str, *, include_formulas: bool = False) -> List[List[str]]:
+        grid = self._ensure_tab(tab)
+        copied = [list(row) for row in grid]
+        if include_formulas and tab in self._formulas:
+            for ref, formula in self._formulas[tab].items():
+                r, c = parse_a1(ref)
+                while len(copied) < r:
+                    copied.append([])
+                while len(copied[r - 1]) < c:
+                    copied[r - 1].append("")
+                copied[r - 1][c - 1] = formula
+        return copied
+
+    def get_cell_value(self, tab: str, cell_ref: str) -> str:
+        grid = self._ensure_tab(tab)
+        r, c = parse_a1(cell_ref)
+        if r - 1 < len(grid) and c - 1 < len(grid[r - 1]):
+            return str(grid[r - 1][c - 1])
+        return ""
+
+    def get_cell_raw(self, tab: str, cell_ref: str) -> str:
+        self._ensure_tab(tab)
+        norm = cell_ref.strip().upper()
+        if tab in self._formulas and norm in self._formulas[tab]:
+            return self._formulas[tab][norm]
+        return self.get_cell_value(tab, cell_ref)
+
+    def set_cell_value(
+        self,
+        tab: str,
+        cell_ref: str,
+        value: Any,
+        *,
+        allow_formula_overwrite: bool = False,
+    ) -> None:
+        self._guard_formula(tab, cell_ref, allow_formula_overwrite=allow_formula_overwrite)
+        grid = self._ensure_tab(tab)
+        r, c = parse_a1(cell_ref)
+        while len(grid) < r:
+            grid.append([])
+        while len(grid[r - 1]) < c:
+            grid[r - 1].append("")
+        grid[r - 1][c - 1] = str(value)
+
+    def append_row(self, tab: str, values: Sequence[Any]) -> int:
+        grid = self._ensure_tab(tab)
+        grid.append([str(v) for v in values])
+        return len(grid)
+
+    def insert_row(self, tab: str, row_num: int, values: Sequence[Any]) -> None:
+        grid = self._ensure_tab(tab)
+        idx = max(0, min(row_num - 1, len(grid)))
+        grid.insert(idx, [str(v) for v in values])
+
+    def delete_row(self, tab: str, row_num: int) -> None:
+        grid = self._ensure_tab(tab)
+        if row_num < 1 or row_num > len(grid):
+            raise IndexError(f"Row {row_num} out of bounds for tab {tab!r}")
+        grid.pop(row_num - 1)
+
+    def get_row_values(self, tab: str, row_num: int) -> List[str]:
+        grid = self._ensure_tab(tab)
+        if row_num < 1 or row_num > len(grid):
+            return []
+        return list(grid[row_num - 1])
+
+    def move_row(self, tab: str, source_row: int, dest_row: int) -> None:
+        grid = self._ensure_tab(tab)
+        if source_row < 1 or source_row > len(grid):
+            raise IndexError(f"Source row {source_row} out of bounds for tab {tab!r}")
+        if source_row == dest_row:
+            return
+        row_data = grid.pop(source_row - 1)
+        insert_idx = max(0, min(dest_row - 1, len(grid)))
+        grid.insert(insert_idx, row_data)
+
+    def create_tab(self, title: str, headers: Optional[Sequence[str]] = None) -> None:
+        if title in self._tabs:
+            raise ValueError(f"Tab already exists: {title!r}")
+        self._tabs[title] = [[str(h) for h in headers]] if headers else []
+
+    def rename_tab(self, old_title: str, new_title: str) -> None:
+        if old_title not in self._tabs:
+            raise KeyError(f"Worksheet not found: {old_title!r}")
+        self._tabs[new_title] = self._tabs.pop(old_title)
+        if old_title in self._formulas:
+            self._formulas[new_title] = self._formulas.pop(old_title)
+
+    def delete_tab(self, title: str) -> None:
+        if title not in self._tabs:
+            raise KeyError(f"Worksheet not found: {title!r}")
+        del self._tabs[title]
+        self._formulas.pop(title, None)
+
+    def add_column(self, tab: str, header: str) -> int:
+        grid = self._ensure_tab(tab)
+        if not grid:
+            grid.append([])
+        grid[0].append(str(header))
+        return len(grid[0])
+
+    def delete_column(self, tab: str, col_idx: int) -> None:
+        grid = self._ensure_tab(tab)
+        for row in grid:
+            if col_idx - 1 < len(row):
+                row.pop(col_idx - 1)
+
+
+def create_charter_royale_fixture() -> InMemorySheetsClient:
+    """Create a realistic in-memory mirror of the cleaned cloned Charter Royale workbook."""
+    tabs = {
+        "Task Layout": [
+            [
+                "Segments",
+                "Dec 2030 Goals",
+                "1 year Goal (Dec 2027)",
+                "December End Goal",
+                "Live Tasks - Regular",
+                "Live Tasks - Irregular",
+            ],
+            [
+                "Wealth Maxx",
+                "Great Job (CXO/ Partner level/ Business Head in Startup stints)",
+                "Great Job trajectory (become Q2 in BCG/ Switch at 50 LPA min)",
+                "BCG: Gris RE handover\nBCG: Project change- confirm",
+                "BCG: Gris RE handover- wait for Nikhil to revert",
+                "Track: Get spicejet refund",
+            ],
+            [
+                "Health Maxx",
+                "Great Muscle Mass\n<15% body fat\nNo long term ailment",
+                "Great Muscle Mass\n<15% body fat",
+                "Cardio & running regular- 5 kms\nStrength training & back stretches",
+                "Cardio & running regular\nStrength training & back stretches",
+                "Meet Gastroenterologist",
+            ],
+            [
+                "Look Maxx (not related to health)",
+                "Great Skin\nHealthy Hair\nGood teeths\nGreat Wardrobe",
+                "Great Skin\nHealthy Hair\nGood teeths",
+                "Regular Skincare\nRegular Minoxidil & Shampoo",
+                "Skincare\nMinoxidil\nBathe\nGet Black Trousers",
+                "Decide between toothsi & Clove\nDental Checkup & clean\nSetup the room back",
+            ],
+            [
+                "Good relationships- Friends & Family",
+                "6-8 Close friends\nHave great Industry/Peer Prestige",
+                "6-8 Close friends\nHave regular contact with family",
+                "Call/ interact with Friends & family with Intent regularly",
+                "Talk to Chandan bhaiya\nTalk to Shashank and gift him",
+                "Plan weekend catchup",
+            ],
+            [
+                "Ubermensch",
+                "Travel well - Trips & Treks\nRead a lot- know a lot",
+                "Travel well - Trips & Treks (5 trips in 2027)",
+                "Make December/January/feb travel plan- include mini trips",
+                "Complete Design Course\nPoker",
+                "Goa Plan: make minute plans\nBike + Car learning: In Delhi",
+            ],
+            [
+                "General Maintainence",
+                "Risk Management: 6 month emergency fund- 30 lakh cash",
+                "Risk Management: 6 month emergency fund- 10 lakh cash",
+                "Risk Management: 6 month emergency fund- 5 lakh cash by Dec End",
+                "Familiarize with medical insurance\nfinalize term insurance",
+                "Get Pen drive delivered from airport",
+            ],
+        ],
+        "Money Mgmg + Audit": [
+            [],
+            ["Credit - Debit"],
+            ["", "", "Available Limit"],
+            ["IOB account", "47169"],
+            ["Available in SBI Account", "430"],
+            ["Available in HDFC Account ", "328687"],
+            ["Cash", "6210"],
+            ["Shrestha", "-25000"],
+            ["Home", "-40000"],
+            ["Aurum", "-73100", "1900"],
+            ["Mariott", "-67429", "531571"],
+            ["Sapphiro", "-9477", "190523"],
+            ["Amazon Pay", "0", "60000"],
+            ["Amex", "0"],
+            ["To Reimburse", "0", "", "Apply for Reimbursement "],
+            ["House thingy", "67000"],
+            [],
+            ["Total", "234490", "783994"],
+            [],
+            ["Investment "],
+            ["Invested to", "Amount"],
+            ["Mutual Fund", "220000"],
+            ["Bond", "30000"],
+            ["EPFO", "493165"],
+            [],
+            ["Net Worth", "977655"],
+        ],
+        "Therapy": [
+            ["No nervousness || Take the leap || Have Master Morality"],
+            [
+                "Behavioural Tips",
+                "Lifestyle Ques",
+                "Character Cues",
+                "Career Cues",
+                "Motivating Lines",
+            ],
+            [
+                "Always Smile; Have a resting happy face",
+                "Develop a wide array of knowledge about a lot of things",
+                "1. Radical Responsibility: You're responsible for everything",
+                "Look for Product/ Startup roles",
+                "Action cures anxiety",
+            ],
+            [],
+            [],
+            ["Say to yourself"],
+            ["waise bhi to maza nahi aa raha hai"],
+            ["never quit trying / just give it a try"],
+        ],
+        "Goa Plan": [
+            ["GOA · 31 Dec – 3 Jan · Base: Chalston Beach Resort, Calangute"],
+            ["", "DEC 31 · THU", "JAN 1 · FRI", "JAN 2 · SAT", "JAN 3 · SUN"],
+            [
+                "VIBE",
+                "Arrival + New Year's Eve",
+                "Lazy beach day up north",
+                "Heritage, art + Saturday night",
+                "Yacht + goodbye",
+            ],
+        ],
+    }
+    formulas = {
+        "Money Mgmg + Audit": {
+            "C10": "=75000+B10",
+            "C11": "=599000+B11",
+            "C12": "=200000+B12",
+            "C13": "=60000+B13",
+            "B18": "=sum(B4:B16)",
+            "C18": "=sum(C10:C13)",
+            "B24": "=366000+127165",
+            "B26": "=B24+B23+B22+B18",
+        }
+    }
+    return InMemorySheetsClient(tabs=tabs, formulas=formulas)

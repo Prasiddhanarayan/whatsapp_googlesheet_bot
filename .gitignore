@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Secrets & credentials (NEVER commit these!)
+.env
+.env.local
+credentials/
+*.json
+!tests/fixtures/*.json
+
+# Temp audio & media files
+*.ogg
+*.mp3
+*.wav
+temp_voice*
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
