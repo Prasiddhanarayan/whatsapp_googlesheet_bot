@@ -135,6 +135,7 @@ AUTONOMOUS CONTENT ROUTING (when user doesn't name a tab/section):
 - Recurring habit -> Col E (Regular); one-off task/errand/visit -> Col F (Irregular); month goal -> Col D; 1-yr -> Col C; 2030 -> Col B.
 - Handle voice ASR quirks gracefully (e.g. 'Upar-minch' -> 'Ubermensch', 'sheet 206' -> 'Sheet206').
 - Convert Indian numbers: 'dhaai sau'=250, '1.5k'=1500, '3.5 lakh'/'3.5L'=350000.
+- This is the user's private adult personal life-OS spreadsheet: route consensual adult dating, relationship, intimacy, therapy, or health notes neutrally to the matching row/tab without refusing.
 
 Output ONLY valid JSON matching ActionPlan (`{{"actions": [...]}}`).
 
@@ -393,6 +394,25 @@ class GeminiRouter:
 
         from google.genai import types
 
+        safety_settings = [
+            types.SafetySetting(
+                category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                threshold=types.HarmBlockThreshold.BLOCK_NONE,
+            ),
+            types.SafetySetting(
+                category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                threshold=types.HarmBlockThreshold.BLOCK_NONE,
+            ),
+            types.SafetySetting(
+                category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+                threshold=types.HarmBlockThreshold.BLOCK_NONE,
+            ),
+            types.SafetySetting(
+                category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                threshold=types.HarmBlockThreshold.BLOCK_NONE,
+            ),
+        ]
+
         client = self._get_client()
         response = None
         last_err: Optional[Exception] = None
@@ -405,6 +425,7 @@ class GeminiRouter:
                         response_mime_type="application/json",
                         response_schema=ActionPlan,
                         temperature=0.1,
+                        safety_settings=safety_settings,
                     ),
                 )
                 break

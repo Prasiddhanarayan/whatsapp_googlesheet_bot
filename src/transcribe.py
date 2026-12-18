@@ -87,6 +87,24 @@ def transcribe_audio_bytes(
     from google.genai import types
 
     clean_mime = normalize_audio_mime_type(mime_type)
+    safety_settings = [
+        types.SafetySetting(
+            category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+            threshold=types.HarmBlockThreshold.BLOCK_NONE,
+        ),
+        types.SafetySetting(
+            category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+            threshold=types.HarmBlockThreshold.BLOCK_NONE,
+        ),
+        types.SafetySetting(
+            category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+            threshold=types.HarmBlockThreshold.BLOCK_NONE,
+        ),
+        types.SafetySetting(
+            category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+            threshold=types.HarmBlockThreshold.BLOCK_NONE,
+        ),
+    ]
     client = genai.Client(api_key=api_key, http_options={"timeout": 20000})
     candidates = [model] + [m for m in FALLBACK_AUDIO_MODELS if m != model]
     last_err = None
@@ -98,6 +116,7 @@ def transcribe_audio_bytes(
                     HINGLISH_TRANSCRIPTION_PROMPT,
                     types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime),
                 ],
+                config=types.GenerateContentConfig(safety_settings=safety_settings),
             )
             return (response.text or "").strip()
         except Exception as exc:
