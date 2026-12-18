@@ -1,15 +1,14 @@
-# Charter Royale · Voice-to-Google-Sheets AI Assistant (PWA)
+# Voice & Text AI Chief-of-Staff for Google Sheets (Zero-App Mobile PWA)
 
-A **100% free-forever, zero-extra-app** mobile voice assistant that lets you tap a home-screen icon on your iPhone or Android, speak naturally in **English, Hindi, or Hinglish**, and automatically update the exact right tab, section, and cell of a complex multi-tab Google Sheet (**Charter Royale**).
+A **100% free-forever, zero-extra-app** mobile voice & text assistant that gives you **complete autonomous control over any multi-tab Google Sheet** directly from your phone's home screen.
 
-Unlike rigid single-table trackers or paid WhatsApp/Twilio sandboxes, this assistant:
-- Runs as a sleek **Mobile Voice Web App (PWA)** — just open your Render URL in Safari/Chrome and tap **Add to Home Screen** (zero extra apps, zero monthly fees, zero 72-hour sandbox expiry).
-- **Introspects your live workbook schema on the fly** (`Task Layout`, `Money Mgmg + Audit`, `Therapy`, `Goa Plan`).
-- **Full Structural + Content Control:** Append/remove tasks, update balances, insert rows above/below any row, reorder rows (`moveDimension`), delete rows, create/rename tabs, add columns, and clear cells — all backed by **1-tap Undo** via `_Bot_Log`.
-- **Protects live spreadsheet formulas** (`FormulaProtectedError`) so `SUM` / `Net Worth` / `Available Limit` cells can never be overwritten.
-- Computes all financial totals **deterministically in Python** (never LLM arithmetic).
-- Supports **1-tap Undo** (multi-step rollback via `_Bot_Log`) and **multi-turn clarification** when an instruction is ambiguous.
-- Keeps an optional `/webhook` adapter ready if you ever want WhatsApp/Twilio later, and exposes `/api/message` for hands-free **iPhone Siri Shortcuts**.
+Speak naturally in **English, Hindi, or Hinglish** — without ever naming a tab, row, or column — and the bot inspects your live workbook schema, decides where the edit belongs, executes single- or multi-step Google Sheets operations (content, structural changes, and full formatting), logs before/after snapshots to `_Bot_Log` for **1-tap Undo**, and keeps the chat UI **strictly privacy-safe (write-only — zero sheet data ever displayed in chat)**.
+
+---
+
+## Demo
+
+> _60-second split-screen demo (Phone Voice PWA on left, live Google Sheet updating on right) — coming in Step 3.21._
 
 ---
 
@@ -17,18 +16,51 @@ Unlike rigid single-table trackers or paid WhatsApp/Twilio sandboxes, this assis
 
 ```mermaid
 flowchart LR
-    U["Phone Browser / Home-Screen PWA (Voice or Text)"] -->|"POST /api/voice or /api/message (X-Access-Pin)"| F["FastAPI Server (src/main.py)"]
-    F -->|"Audio Blob (webm/mp4/ogg)"| A["Gemini Flash Audio (src/transcribe.py)"]
+    U["Phone Home-Screen PWA (Voice or Text)"] -->|"POST /api/voice or /api/message"| F["FastAPI Server (src/main.py)"]
+    F -->|"Audio Blob (iOS MP4 / Android WebM)"| A["Gemini Flash Audio (src/transcribe.py)"]
     A --> O["BotOrchestrator (src/handlers.py)"]
     F -->|"Plain Text"| O
     O <-->|"5-min TTL Context"| C["ClarificationStore"]
-    O -->|"Live Workbook Schema + Today's Date"| R["Gemini Structured Router (src/router.py)"]
-    R -->|"Validated SheetAction JSON"| O
-    O -->|"QUERY (Exact Python Math)"| Q["Query Engine (src/query_engine.py)"]
-    O -->|"Write / Remove / Undo + Formula Guard"| S["Google Sheets Client (src/sheets_client.py)"]
-    S <--> G["Google Sheet (Charter Royale + _Bot_Log)"]
-    O -->|"Receipt + 1-Tap Undo Button"| U
+    O -->|"Live Workbook Schema + sheetIds + Today's Date"| R["Multi-Step Gemini Router (src/router.py)"]
+    R -->|"Validated ActionPlan (1..N typed tools)"| O
+    O -->|"Deterministic Cell/Row Resolver + Formula Guard"| S["Google Sheets Client (src/sheets_client.py)"]
+    S <--> G["Multi-Tab Google Sheet + _Bot_Log"]
+    O -->|"Privacy-Safe Receipt + 1-Tap Undo"| U
 ```
+
+---
+
+## Key Engineering Highlights
+
+1. **Full 26-Tool + Universal `RAW_BATCH_UPDATE` Google Sheets Control**
+   - **Tabs:** `CREATE_TAB`, `RENAME_TAB`, `DUPLICATE_TAB`, `DELETE_TAB`, `SET_TAB_COLOR`
+   - **Rows & Columns:** `APPEND_ROW`, `INSERT_ROW` (above/below any row), `MOVE_ROW` (`moveDimension`), `DELETE_ROW`, `SORT_TAB`, `ADD_COLUMN`, `DELETE_COLUMN`, `RESIZE_DIMENSION` (auto-fit or exact pixels)
+   - **Cells & Ranges:** `APPEND_TO_CELL`, `REMOVE_ITEM`, `UPDATE_CELL` (absolute, deterministic delta, or formula), `CLEAR_CELL`, `WRITE_RANGE` (2D tables), `CLEAR_RANGE`, `FIND_REPLACE`, `ADD_DROPDOWN`
+   - **Formatting & Layout:** `FORMAT_RANGE` (bold, italic, underline, strikethrough, fill/text colors, font family/size, H/V alignment, wrap, borders, INR/percent/date number formats), `FREEZE_PANES`, `MERGE_CELLS`, `UNMERGE_CELLS`
+   - **Universal Escape Hatch:** `RAW_BATCH_UPDATE` executes native Google Sheets API v4 `batchUpdate` requests using live `sheetId` injection for conditional formatting, alternating row banding, filters, charts, etc.
+2. **Multi-Step `ActionPlan` Execution**
+   - A single natural prompt executes multiple chained tools in sequence (e.g., *"Create a Gym tab with Date, Workout, Reps and bold row 1 in green"* or *"Move Dental Checkup from Look Maxx to Health Maxx"*).
+3. **Neuro-Symbolic Guardrails**
+   - **Formula Guard (`FormulaProtectedError`):** Inspects raw cell formulas before every write and blocks accidental overwrites of live `SUM` / `Net Worth` / `Available Limit` cells.
+   - **Deterministic Coordinate & Phonetic Resolver:** Maps `row_label × col_header`, space-insensitive tab names (`"sheet 206"` → `"Sheet206"`), and voice ASR quirks (`"Upar-minch"` → `"Ubermensch"`) in Python before execution.
+   - **Deterministic Financial Math:** Relative updates (`"Spent 2500 from HDFC"`, `"Aurum card pe dhaai sau kharch hue"`) are always computed in Python, never by the LLM.
+4. **Transactional Multi-Step Undo via `_Bot_Log`**
+   - Every cell edit, row insertion/move/deletion, and tab creation/deletion records a snapshot in `_Bot_Log`, enabling 1-tap rollback right from the mobile UI.
+5. **Privacy-First Write-Only Web UI**
+   - The web chat never displays existing sheet values, balances, or query readouts — only crisp target confirmations (`Added item to Task Layout!F4 [LOG-0001]`) with a **↩ Undo** button.
+6. **Resilient Multi-Model Flash Fallback & 60s Schema Cache**
+   - Uses `gemini-3.1-flash-lite` (~0.99s median latency) with automatic fallback across Gemini Flash models on `429` / `503` / `504` errors, plus a 60-second live workbook schema cache invalidated on every write.
+
+---
+
+## Evaluation & Test Results
+
+- **Automated Unit & HTTP Integration Suite (`pytest`):** **26 / 26 passing** (`tests/test_bot_e2e.py` + `tests/test_pwa_api.py`), covering all 26 tools, multi-step plans, Formula Guard, `_Bot_Log` Undo, tolerant Base64/JSON parsing, voice upload MIME normalization, and strict chat privacy checks.
+- **15-Case Live Multi-Tab Routing Benchmark (`tests/eval_cases.md`):**
+  - **Overall:** **14 / 15 passed (93.3%)**
+  - **Routing accuracy on completed LLM calls:** **14 / 14 (100.0%)**
+  - **Median latency:** **0.99s** (`0.00s` for deterministic `undo` fast-path)
+  - Full case-by-case table & failure analysis in [`tests/eval_cases.md`](tests/eval_cases.md).
 
 ---
 
@@ -38,23 +70,24 @@ flowchart LR
 whatsapp-sheets-bot/
 ├── src/
 │   ├── static/
-│   │   ├── index.html             # Mobile Voice Web App (PWA) with big Mic button & 1-tap Undo
+│   │   ├── index.html             # Zero-app Mobile Voice & Text PWA with 1-tap Undo
 │   │   ├── manifest.webmanifest   # PWA manifest for "Add to Home Screen"
 │   │   └── icon.svg               # Home screen app icon
 │   ├── config.py                  # Environment config loader (.env)
-│   ├── models.py                  # Strict Pydantic v2 SheetAction & AuditLogEntry schemas
-│   ├── sheets_client.py           # Lazy gspread client + live schema reader + Formula Guard
-│   ├── router.py                  # Dynamic schema-aware Gemini structured JSON router
-│   ├── handlers.py                # Layout-aware writes, _Bot_Log undo, 5-min ClarificationStore
-│   ├── query_engine.py            # Deterministic Python math & multi-tab query engine
-│   ├── digest.py                  # Weekly Life-OS Digest (Tasks + Net Worth + Credit Utilization)
-│   ├── security.py                # Private PIN verification + optional WhatsApp whitelist/HMAC
-│   ├── transcribe.py              # Browser audio & Twilio .ogg -> Gemini Flash Hinglish ASR
-│   └── main.py                    # FastAPI server (/, /api/*, /health, optional /webhook)
+│   ├── models.py                  # Strict Pydantic v2 26-tool ActionPlan & AuditLogEntry schemas
+│   ├── sheets_client.py           # Lazy gspread client, Base64/JSON parser, Formula Guard, live schema cache
+│   ├── router.py                  # Multi-step Gemini router + deterministic phonetic/coordinate resolver
+│   ├── handlers.py                # Privacy-safe execution engine, multi-step orchestrator & _Bot_Log Undo
+│   ├── query_engine.py            # Deterministic Python INR math & financial snapshot engine
+│   ├── digest.py                  # Weekly Life-OS Digest builder
+│   ├── security.py                # Optional WhatsApp phone whitelist + Twilio HMAC-SHA1 verification
+│   ├── transcribe.py              # Cross-platform browser audio & .ogg -> Gemini Flash Hinglish ASR
+│   └── main.py                    # FastAPI server (/, /api/voice, /api/message, /api/undo, /health)
 ├── tests/
-│   ├── test_bot_e2e.py            # 16 core routing, formula guard, undo, math & security tests
-│   ├── test_pwa_api.py            # 5 FastAPI PWA HTTP, PIN auth & voice upload tests
-│   └── eval_cases.md              # 15-case live multi-tab stress test checklist
+│   ├── test_bot_e2e.py            # 21 core routing, full toolkit, formula guard, undo & privacy tests
+│   ├── test_pwa_api.py            # 5 FastAPI PWA HTTP & voice upload integration tests
+│   ├── run_eval_benchmark.py      # Reproducible 15-case live Gemini benchmark runner
+│   └── eval_cases.md              # Logged 15-case accuracy & latency report
 ├── requirements.txt               # Python dependencies
 ├── render.yaml                    # One-click Render free-tier deployment blueprint
 └── .env.example                   # Environment variable template
@@ -64,37 +97,29 @@ whatsapp-sheets-bot/
 
 ## Quick Start (100% Free Forever)
 
-### 1. Local Setup (Already Ready!)
+### 1. Local Setup
 ```bash
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 ```
-Set only **two things** in `.env`:
-- `GEMINI_API_KEY` (free key from [Google AI Studio](https://aistudio.google.com/apikey))
-- `APP_ACCESS_PIN` (any private PIN like `4829` to protect your deployed URL)
-*(Your `GOOGLE_SHEET_ID` and `credentials/service_account.json` are already configured and verified!)*
+Add your `GOOGLE_SHEET_ID`, `GEMINI_API_KEY`, and place your Google Service Account key at `credentials/service_account.json` (and share your Google Sheet with the service account's `client_email` as **Editor**).
 
-### 2. Run Locally & Try Right Now
 ```bash
-.venv/bin/uvicorn src.main:app --reload --port 8000
+# Run automated tests
+pytest -v
+
+# Start local server
+uvicorn src.main:app --reload --port 8000
 ```
-Open **`http://localhost:8000`** in Chrome or Safari on your Mac — tap the glowing **Mic** button, speak in English/Hinglish, and watch your cloned **Charter Royale** Google Sheet update live!
 
-### 3. Deploy Free 24/7 on Render & Add to Phone Home Screen
-1. Push this repo to GitHub (`.env` and `credentials/` are gitignored).
-2. On [render.com](https://render.com), click **New → Blueprint**, select this repo (`render.yaml` configures everything automatically).
-3. Add 3 secret env vars in Render:
-   - `GOOGLE_SERVICE_ACCOUNT_JSON` (paste the full contents of `credentials/service_account.json`)
-   - `GEMINI_API_KEY`
-   - `APP_ACCESS_PIN` (your private PIN)
-4. Open `https://<your-app>.onrender.com` on your phone:
-   - **iPhone (Safari):** Tap the **Share** button → **Add to Home Screen**.
-   - **Android (Chrome):** Tap **⋮ menu** → **Add to Home screen**.
-5. Enter your PIN once — now you have a **1-tap Voice-to-Sheets app** on your phone for ₹0/month forever!
-
----
-
-## Test Results
-
-- **Automated Suite (`pytest`):** **24 / 24 passing** (`tests/test_bot_e2e.py` + `tests/test_pwa_api.py`, covering schema routing, phonetic voice matching, structural row/tab/column edits, Formula Guard, deterministic Python INR math, PIN auth, voice upload, and multi-step Undo).
-- **Live 15-Case Multi-Tab Stress Test:** Ready to log in [`tests/eval_cases.md`](tests/eval_cases.md).
+### 2. Deploy 24/7 Free on Render
+1. Fork/push this repo to GitHub (`.env` and `credentials/` are gitignored).
+2. On [render.com](https://render.com), click **New → Blueprint** and select the repo (`render.yaml` configures everything automatically).
+3. Encode your service account JSON as a single Base64 line so web forms never mangle line breaks:
+   ```bash
+   base64 -i credentials/service_account.json | tr -d '\n' | pbcopy
+   ```
+4. Set `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` (paste Base64), and `GEMINI_API_KEY` in Render.
+5. Open `https://<your-app>.onrender.com` in Safari (iPhone) or Chrome (Android) and tap **Add to Home Screen**.
