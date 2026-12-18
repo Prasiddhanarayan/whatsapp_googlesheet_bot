@@ -50,6 +50,38 @@ def index_to_col_letter(col_idx: int) -> str:
     return "".join(reversed(letters))
 
 
+NAMED_COLORS = {
+    "red": "#FCA5A5",
+    "green": "#BBF7D0",
+    "blue": "#BFDBFE",
+    "yellow": "#FEF08A",
+    "orange": "#FED7AA",
+    "purple": "#E9D5FF",
+    "gray": "#E2E8F0",
+    "grey": "#E2E8F0",
+    "white": "#FFFFFF",
+    "black": "#0F172A",
+    "dark": "#1E293B",
+}
+
+
+def hex_to_sheets_rgb(color_str: str) -> Dict[str, float]:
+    """Convert '#RRGGBB' or common color names into Google Sheets 0..1 RGB dict."""
+    s = (color_str or "").strip().lower()
+    if s in NAMED_COLORS:
+        s = NAMED_COLORS[s]
+    s = s.lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        raise ValueError(f"Invalid color: {color_str!r}")
+    return {
+        "red": int(s[0:2], 16) / 255.0,
+        "green": int(s[2:4], 16) / 255.0,
+        "blue": int(s[4:6], 16) / 255.0,
+    }
+
+
 def parse_a1(cell_ref: str) -> Tuple[int, int]:
     """Parse an A1 reference like 'F4' into 1-based (row, col)."""
     m = A1_RE.match(cell_ref.strip())
@@ -128,6 +160,60 @@ class BaseSheetsClient(ABC):
     @abstractmethod
     def delete_column(self, tab: str, col_idx: int) -> None:
         """Delete a 1-based column (used for undoing ADD_COLUMN)."""
+
+    @abstractmethod
+    def write_range(self, tab: str, start_range: str, grid_values: Sequence[Sequence[Any]]) -> None:
+        """Write a 2D block of values starting at start_range (e.g. 'A1' or 'A1:C3')."""
+
+    @abstractmethod
+    def clear_range(self, tab: str, range_a1: str) -> None:
+        """Clear all values inside an A1 range (e.g. 'A5:F5')."""
+
+    @abstractmethod
+    def duplicate_tab(self, source_tab: str, new_title: str) -> None:
+        """Clone an existing worksheet tab into a new tab."""
+
+    @abstractmethod
+    def find_and_replace(
+        self, tab: Optional[str], find_text: str, replace_text: str
+    ) -> int:
+        """Replace occurrences of find_text with replace_text in a tab (or all non-log tabs). Returns count."""
+
+    @abstractmethod
+    def sort_tab(
+        self, tab: str, col_idx: int, *, ascending: bool = True, has_header: bool = True
+    ) -> None:
+        """Sort rows of a tab by 1-based column index."""
+
+    @abstractmethod
+    def format_range(
+        self,
+        tab: str,
+        range_a1: str,
+        *,
+        bold: Optional[bool] = None,
+        italic: Optional[bool] = None,
+        bg_color: Optional[str] = None,
+        fg_color: Optional[str] = None,
+        font_size: Optional[int] = None,
+        align: Optional[str] = None,
+        wrap: Optional[bool] = None,
+    ) -> None:
+        """Apply visual formatting to an A1 range."""
+
+    @abstractmethod
+    def freeze_panes(
+        self, tab: str, *, rows: Optional[int] = None, cols: Optional[int] = None
+    ) -> None:
+        """Freeze header rows and/or columns on a tab."""
+
+    @abstractmethod
+    def merge_cells(self, tab: str, range_a1: str) -> None:
+        """Merge an A1 cell range."""
+
+    @abstractmethod
+    def unmerge_cells(self, tab: str, range_a1: str) -> None:
+        """Unmerge an A1 cell range."""
 
     def _guard_formula(
         self, tab: str, cell_ref: str, *, allow_formula_overwrite: bool = False
@@ -519,6 +605,105 @@ class GSpreadSheetsClient(BaseSheetsClient):
         ws.delete_columns(col_idx)
         self._schema_cache = None
 
+    def write_range(self, tab: str, start_range: str, grid_values: Sequence[Sequence[Any]]) -> None:
+        ws = self._ws(tab)
+        ws.update(
+            range_name=start_range,
+            values=[list(row) for row in grid_values],
+            value_input_option="USER_ENTERED",
+        )
+        self._schema_cache = None
+
+    def clear_range(self, tab: str, range_a1: str) -> None:
+        ws = self._ws(tab)
+        ws.batch_clear([range_a1])
+        self._schema_cache = None
+
+    def duplicate_tab(self, source_tab: str, new_title: str) -> None:
+        ws = self._ws(source_tab)
+        self._spreadsheet.duplicate_sheet(source_sheet_id=ws.id, new_sheet_name=new_title)
+        self._schema_cache = None
+
+    def find_and_replace(
+        self, tab: Optional[str], find_text: str, replace_text: str
+    ) -> int:
+        req: Dict[str, Any] = {
+            "find": find_text,
+            "replacement": replace_text,
+            "matchCase": False,
+        }
+        if tab:
+            ws = self._ws(tab)
+            req["sheetId"] = ws.id
+        else:
+            req["allSheets"] = True
+        resp = self._spreadsheet.batch_update({"requests": [{"findReplace": req}]})
+        self._schema_cache = None
+        replies = resp.get("replies", [])
+        if replies and "findReplace" in replies[0]:
+            return int(replies[0]["findReplace"].get("occurrencesChanged", 0))
+        return 0
+
+    def sort_tab(
+        self, tab: str, col_idx: int, *, ascending: bool = True, has_header: bool = True
+    ) -> None:
+        ws = self._ws(tab)
+        order = "asc" if ascending else "des"
+        start_row = 2 if has_header else 1
+        end_row = max(len(ws.get_all_values()), start_row)
+        end_col = index_to_col_letter(max(ws.col_count, col_idx))
+        ws.sort((col_idx, order), range=f"A{start_row}:{end_col}{end_row}")
+        self._schema_cache = None
+
+    def format_range(
+        self,
+        tab: str,
+        range_a1: str,
+        *,
+        bold: Optional[bool] = None,
+        italic: Optional[bool] = None,
+        bg_color: Optional[str] = None,
+        fg_color: Optional[str] = None,
+        font_size: Optional[int] = None,
+        align: Optional[str] = None,
+        wrap: Optional[bool] = None,
+    ) -> None:
+        ws = self._ws(tab)
+        fmt: Dict[str, Any] = {}
+        text_fmt: Dict[str, Any] = {}
+        if bold is not None:
+            text_fmt["bold"] = bold
+        if italic is not None:
+            text_fmt["italic"] = italic
+        if font_size is not None:
+            text_fmt["fontSize"] = font_size
+        if fg_color:
+            text_fmt["foregroundColor"] = hex_to_sheets_rgb(fg_color)
+        if text_fmt:
+            fmt["textFormat"] = text_fmt
+        if bg_color:
+            fmt["backgroundColor"] = hex_to_sheets_rgb(bg_color)
+        if align:
+            fmt["horizontalAlignment"] = align.upper()
+        if wrap is not None:
+            fmt["wrapStrategy"] = "WRAP" if wrap else "OVERFLOW_CELL"
+        if fmt:
+            ws.format(range_a1, fmt)
+
+    def freeze_panes(
+        self, tab: str, *, rows: Optional[int] = None, cols: Optional[int] = None
+    ) -> None:
+        ws = self._ws(tab)
+        ws.freeze(rows=rows, cols=cols)
+
+    def merge_cells(self, tab: str, range_a1: str) -> None:
+        ws = self._ws(tab)
+        ws.merge_cells(range_a1)
+
+    def unmerge_cells(self, tab: str, range_a1: str) -> None:
+        ws = self._ws(tab)
+        ws.unmerge_cells(range_a1)
+
 
 class InMemorySheetsClient(BaseSheetsClient):
     """In-memory spreadsheet backend used for offline testing and local dry-run simulation."""
@@ -652,6 +837,99 @@ class InMemorySheetsClient(BaseSheetsClient):
         for row in grid:
             if col_idx - 1 < len(row):
                 row.pop(col_idx - 1)
+
+    def write_range(self, tab: str, start_range: str, grid_values: Sequence[Sequence[Any]]) -> None:
+        start_cell = start_range.split(":", 1)[0]
+        r0, c0 = parse_a1(start_cell)
+        grid = self._ensure_tab(tab)
+        for r_off, row_vals in enumerate(grid_values):
+            r = r0 + r_off
+            while len(grid) < r:
+                grid.append([])
+            for c_off, val in enumerate(row_vals):
+                c = c0 + c_off
+                while len(grid[r - 1]) < c:
+                    grid[r - 1].append("")
+                grid[r - 1][c - 1] = str(val)
+
+    def clear_range(self, tab: str, range_a1: str) -> None:
+        parts = range_a1.split(":")
+        r1, c1 = parse_a1(parts[0])
+        r2, c2 = parse_a1(parts[1]) if len(parts) > 1 else (r1, c1)
+        grid = self._ensure_tab(tab)
+        for r in range(r1, r2 + 1):
+            if r - 1 < len(grid):
+                for c in range(c1, c2 + 1):
+                    if c - 1 < len(grid[r - 1]):
+                        grid[r - 1][c - 1] = ""
+
+    def duplicate_tab(self, source_tab: str, new_title: str) -> None:
+        src = self._ensure_tab(source_tab)
+        if new_title in self._tabs:
+            raise ValueError(f"Tab already exists: {new_title!r}")
+        self._tabs[new_title] = [list(r) for r in src]
+        if source_tab in self._formulas:
+            self._formulas[new_title] = dict(self._formulas[source_tab])
+
+    def find_and_replace(
+        self, tab: Optional[str], find_text: str, replace_text: str
+    ) -> int:
+        targets = [tab] if tab else [t for t in self._tabs if t != BOT_LOG_TAB]
+        count = 0
+        pattern = re.compile(re.escape(find_text), re.IGNORECASE)
+        for t in targets:
+            grid = self._ensure_tab(t)
+            for r_i, row in enumerate(grid):
+                for c_i, val in enumerate(row):
+                    new_val, n = pattern.subn(replace_text, val)
+                    if n:
+                        grid[r_i][c_i] = new_val
+                        count += n
+        return count
+
+    def sort_tab(
+        self, tab: str, col_idx: int, *, ascending: bool = True, has_header: bool = True
+    ) -> None:
+        grid = self._ensure_tab(tab)
+        if len(grid) <= (1 if has_header else 0):
+            return
+        header = [grid[0]] if has_header else []
+        body = grid[1:] if has_header else list(grid)
+        body.sort(
+            key=lambda row: (row[col_idx - 1].lower() if col_idx - 1 < len(row) else ""),
+            reverse=not ascending,
+        )
+        self._tabs[tab] = header + body
+
+    def format_range(
+        self,
+        tab: str,
+        range_a1: str,
+        *,
+        bold: Optional[bool] = None,
+        italic: Optional[bool] = None,
+        bg_color: Optional[str] = None,
+        fg_color: Optional[str] = None,
+        font_size: Optional[int] = None,
+        align: Optional[str] = None,
+        wrap: Optional[bool] = None,
+    ) -> None:
+        self._ensure_tab(tab)
+        if bg_color:
+            hex_to_sheets_rgb(bg_color)
+        if fg_color:
+            hex_to_sheets_rgb(fg_color)
+
+    def freeze_panes(
+        self, tab: str, *, rows: Optional[int] = None, cols: Optional[int] = None
+    ) -> None:
+        self._ensure_tab(tab)
+
+    def merge_cells(self, tab: str, range_a1: str) -> None:
+        self._ensure_tab(tab)
+
+    def unmerge_cells(self, tab: str, range_a1: str) -> None:
+        self._ensure_tab(tab)
 
 
 def create_charter_royale_fixture() -> InMemorySheetsClient:

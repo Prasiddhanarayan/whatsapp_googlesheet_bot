@@ -97,7 +97,12 @@ def handle_append_to_cell(
         return f"Already present in {tab}!{cell_ref}: '{item}'."
 
     new_val = f"{prev.rstrip()}\n{item}" if prev.strip() else item
-    sheets.set_cell_value(tab, cell_ref, new_val)
+    sheets.set_cell_value(
+        tab,
+        cell_ref,
+        new_val,
+        allow_formula_overwrite=bool(action.allow_formula_overwrite),
+    )
 
     log = sheets.log_action(
         action=IntentType.APPEND_TO_CELL.value,
@@ -137,7 +142,12 @@ def handle_update_cell(
         new_val = str(action.content or "").strip()
         summary_change = f"{prev or '(empty)'} -> {new_val}"
 
-    sheets.set_cell_value(tab, cell_ref, new_val)
+    sheets.set_cell_value(
+        tab,
+        cell_ref,
+        new_val,
+        allow_formula_overwrite=bool(action.allow_formula_overwrite),
+    )
     log = sheets.log_action(
         action=IntentType.UPDATE_CELL.value,
         tab=tab,
@@ -408,6 +418,159 @@ def handle_delete_column(
     )
 
 
+def handle_write_range(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Write a 2D table/grid of values starting at range_ref or cell_ref."""
+    tab = (action.target_tab or "").strip()
+    target_range = (action.range_ref or action.cell_ref or "A1").upper()
+    grid = action.grid_values or []
+    sheets.write_range(tab, target_range, grid)
+    log = sheets.log_action(
+        action=IntentType.WRITE_RANGE.value,
+        tab=tab,
+        cell_or_row=target_range,
+        previous_value="",
+        new_value=f"{len(grid)} rows",
+        original_message=original_message,
+    )
+    return (
+        f"Wrote {len(grid)} rows to *{tab}!{target_range}*"
+        f"{_why_line(action)}\n[{log.log_id}]"
+    )
+
+
+def handle_clear_range(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Clear all values inside an A1 range."""
+    tab = (action.target_tab or "").strip()
+    target_range = (action.range_ref or action.cell_ref or "").upper()
+    sheets.clear_range(tab, target_range)
+    log = sheets.log_action(
+        action=IntentType.CLEAR_RANGE.value,
+        tab=tab,
+        cell_or_row=target_range,
+        previous_value="",
+        new_value="(cleared)",
+        original_message=original_message,
+    )
+    return (
+        f"Cleared range *{tab}!{target_range}*"
+        f"{_why_line(action)}\n[{log.log_id}]"
+    )
+
+
+def handle_find_replace(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Find and replace text across a tab or the entire workbook."""
+    tab = (action.target_tab or "").strip() or None
+    find_text = action.content or ""
+    replace_text = action.replace_with or ""
+    count = sheets.find_and_replace(tab, find_text, replace_text)
+    scope = f"*{tab}*" if tab else "all tabs"
+    log = sheets.log_action(
+        action=IntentType.FIND_REPLACE.value,
+        tab=tab or "ALL",
+        cell_or_row="FIND_REPLACE",
+        previous_value=find_text,
+        new_value=replace_text,
+        original_message=original_message,
+    )
+    return (
+        f"Replaced '{find_text}' -> '{replace_text}' in {scope} ({count} occurrences)"
+        f"{_why_line(action)}\n[{log.log_id}]"
+    )
+
+
+def handle_duplicate_tab(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Clone an existing worksheet tab into a new tab."""
+    src_tab = (action.target_tab or "").strip()
+    new_title = (action.new_tab_name or "").strip()
+    sheets.duplicate_tab(src_tab, new_title)
+    log = sheets.log_action(
+        action=IntentType.DUPLICATE_TAB.value,
+        tab=new_title,
+        cell_or_row=f"TAB:{new_title}",
+        previous_value=src_tab,
+        new_value=new_title,
+        original_message=original_message,
+    )
+    return (
+        f"Duplicated tab *{src_tab}* -> *{new_title}*"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_sort_tab(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Sort a tab by column header or Column A."""
+    tab = (action.target_tab or "").strip()
+    rows = sheets.get_all_values(tab)
+    col_idx = 1
+    col_name = "Column A"
+    if rows and action.col_header:
+        needle = action.col_header.strip().lower()
+        for idx, h in enumerate(rows[0], start=1):
+            if h.strip() and (needle == h.strip().lower() or needle in h.strip().lower()):
+                col_idx = idx
+                col_name = h.strip()
+                break
+    sheets.sort_tab(tab, col_idx, ascending=action.sort_ascending, has_header=True)
+    direction = "A->Z" if action.sort_ascending else "Z->A"
+    return f"Sorted *{tab}* by *{col_name}* ({direction}).{_why_line(action)}"
+
+
+def handle_format_range(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Apply formatting (bold, italic, colors, font size, alignment, wrap) to an A1 range."""
+    tab = (action.target_tab or "").strip()
+    target_range = (action.range_ref or action.cell_ref or "A1").upper()
+    sheets.format_range(
+        tab,
+        target_range,
+        bold=action.bold,
+        italic=action.italic,
+        bg_color=action.bg_color,
+        fg_color=action.fg_color,
+        font_size=action.font_size,
+        align=action.align,
+        wrap=action.wrap,
+    )
+    return f"Formatted *{tab}!{target_range}*.{_why_line(action)}"
+
+
+def handle_freeze_panes(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Freeze rows and/or columns on a tab."""
+    tab = (action.target_tab or "").strip()
+    sheets.freeze_panes(tab, rows=action.freeze_rows, cols=action.freeze_cols)
+    return (
+        f"Updated freeze panes on *{tab}* "
+        f"(rows={action.freeze_rows if action.freeze_rows is not None else 'unchanged'}, "
+        f"cols={action.freeze_cols if action.freeze_cols is not None else 'unchanged'}).{_why_line(action)}"
+    )
+
+
+def handle_merge_unmerge(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Merge or unmerge an A1 range."""
+    tab = (action.target_tab or "").strip()
+    target_range = (action.range_ref or "").upper()
+    if action.intent == IntentType.MERGE_CELLS:
+        sheets.merge_cells(tab, target_range)
+        return f"Merged *{tab}!{target_range}*.{_why_line(action)}"
+    sheets.unmerge_cells(tab, target_range)
+    return f"Unmerged *{tab}!{target_range}*.{_why_line(action)}"
+
+
 def handle_remove_item(
     action: SheetAction, sheets: BaseSheetsClient, original_message: str
 ) -> str:
@@ -430,7 +593,12 @@ def handle_remove_item(
         return f"Couldn't find '{action.content}' in {tab}!{cell_ref}."
 
     new_val = "\n".join(kept)
-    sheets.set_cell_value(tab, cell_ref, new_val)
+    sheets.set_cell_value(
+        tab,
+        cell_ref,
+        new_val,
+        allow_formula_overwrite=bool(action.allow_formula_overwrite),
+    )
     log = sheets.log_action(
         action=IntentType.REMOVE_ITEM.value,
         tab=tab,
@@ -465,7 +633,7 @@ def handle_undo_last(sheets: BaseSheetsClient) -> str:
         orig_src, moved_dest = int(parts[0]), int(parts[1])
         sheets.move_row(entry.tab, moved_dest, orig_src)
         reverted_desc = f"moved row back from Row {moved_dest} to Row {orig_src} in {entry.tab}"
-    elif entry.action == IntentType.CREATE_TAB.value:
+    elif entry.action in (IntentType.CREATE_TAB.value, IntentType.DUPLICATE_TAB.value):
         sheets.delete_tab(entry.tab)
         reverted_desc = f"deleted newly created tab '{entry.tab}'"
     elif entry.action == IntentType.RENAME_TAB.value:
@@ -523,12 +691,21 @@ class BotOrchestrator:
             f"{pending.original_message} -> {text}" if pending else text
         )
 
-        action = self.router.route(text, self.sheets, pending_context=pending_ctx)
-        return self.execute_action(
-            sender=sender,
-            action=action,
-            original_message=effective_original,
-        )
+        if hasattr(self.router, "route_plan"):
+            actions = self.router.route_plan(text, self.sheets, pending_context=pending_ctx)
+        else:
+            actions = [self.router.route(text, self.sheets, pending_context=pending_ctx)]
+
+        replies = []
+        for action in actions:
+            replies.append(
+                self.execute_action(
+                    sender=sender,
+                    action=action,
+                    original_message=effective_original,
+                )
+            )
+        return "\n\n".join(replies)
 
     def execute_action(
         self, *, sender: str, action: SheetAction, original_message: str
@@ -541,6 +718,12 @@ class BotOrchestrator:
                 return handle_update_cell(action, self.sheets, original_message)
             if action.intent == IntentType.CLEAR_CELL:
                 return handle_clear_cell(action, self.sheets, original_message)
+            if action.intent == IntentType.WRITE_RANGE:
+                return handle_write_range(action, self.sheets, original_message)
+            if action.intent == IntentType.CLEAR_RANGE:
+                return handle_clear_range(action, self.sheets, original_message)
+            if action.intent == IntentType.FIND_REPLACE:
+                return handle_find_replace(action, self.sheets, original_message)
             if action.intent == IntentType.APPEND_ROW:
                 return handle_append_row(action, self.sheets, original_message)
             if action.intent == IntentType.INSERT_ROW:
@@ -549,16 +732,26 @@ class BotOrchestrator:
                 return handle_delete_row(action, self.sheets, original_message)
             if action.intent == IntentType.MOVE_ROW:
                 return handle_move_row(action, self.sheets, original_message)
+            if action.intent == IntentType.SORT_TAB:
+                return handle_sort_tab(action, self.sheets, original_message)
             if action.intent == IntentType.CREATE_TAB:
                 return handle_create_tab(action, self.sheets, original_message)
             if action.intent == IntentType.RENAME_TAB:
                 return handle_rename_tab(action, self.sheets, original_message)
+            if action.intent == IntentType.DUPLICATE_TAB:
+                return handle_duplicate_tab(action, self.sheets, original_message)
             if action.intent == IntentType.DELETE_TAB:
                 return handle_delete_tab(action, self.sheets, original_message)
             if action.intent == IntentType.ADD_COLUMN:
                 return handle_add_column(action, self.sheets, original_message)
             if action.intent == IntentType.DELETE_COLUMN:
                 return handle_delete_column(action, self.sheets, original_message)
+            if action.intent == IntentType.FORMAT_RANGE:
+                return handle_format_range(action, self.sheets, original_message)
+            if action.intent == IntentType.FREEZE_PANES:
+                return handle_freeze_panes(action, self.sheets, original_message)
+            if action.intent in (IntentType.MERGE_CELLS, IntentType.UNMERGE_CELLS):
+                return handle_merge_unmerge(action, self.sheets, original_message)
             if action.intent == IntentType.REMOVE_ITEM:
                 return handle_remove_item(action, self.sheets, original_message)
             if action.intent == IntentType.UNDO_LAST:
@@ -568,7 +761,7 @@ class BotOrchestrator:
             if action.intent == IntentType.CLARIFY:
                 question = (
                     action.clarify_question
-                    or "Could you clarify which tab or update you meant?"
+                    or "Could you clarify what change you'd like me to make?"
                 )
                 self.clarifications.set(sender, original_message, question)
                 return question

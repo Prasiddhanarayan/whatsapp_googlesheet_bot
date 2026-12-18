@@ -1,4 +1,4 @@
-"""Strict Pydantic schemas for full-control routing of voice/text to Google Sheets actions."""
+"""Complete Pydantic schemas for full Google Sheets control (22 tools + multi-step ActionPlan)."""
 
 from __future__ import annotations
 
@@ -9,49 +9,67 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class IntentType(str, Enum):
-    """Supported spreadsheet operations (content + full structural control)."""
+    """Complete Google Sheets operation toolkit."""
 
+    # Cell & range data operations
     APPEND_TO_CELL = "APPEND_TO_CELL"
     UPDATE_CELL = "UPDATE_CELL"
     CLEAR_CELL = "CLEAR_CELL"
+    WRITE_RANGE = "WRITE_RANGE"
+    CLEAR_RANGE = "CLEAR_RANGE"
+    REMOVE_ITEM = "REMOVE_ITEM"
+    FIND_REPLACE = "FIND_REPLACE"
+
+    # Row operations
     APPEND_ROW = "APPEND_ROW"
     INSERT_ROW = "INSERT_ROW"
     DELETE_ROW = "DELETE_ROW"
     MOVE_ROW = "MOVE_ROW"
-    REMOVE_ITEM = "REMOVE_ITEM"
-    CREATE_TAB = "CREATE_TAB"
-    RENAME_TAB = "RENAME_TAB"
-    DELETE_TAB = "DELETE_TAB"
+    SORT_TAB = "SORT_TAB"
+
+    # Column operations
     ADD_COLUMN = "ADD_COLUMN"
     DELETE_COLUMN = "DELETE_COLUMN"
+
+    # Tab / worksheet operations
+    CREATE_TAB = "CREATE_TAB"
+    RENAME_TAB = "RENAME_TAB"
+    DUPLICATE_TAB = "DUPLICATE_TAB"
+    DELETE_TAB = "DELETE_TAB"
+
+    # Formatting & layout operations
+    FORMAT_RANGE = "FORMAT_RANGE"
+    FREEZE_PANES = "FREEZE_PANES"
+    MERGE_CELLS = "MERGE_CELLS"
+    UNMERGE_CELLS = "UNMERGE_CELLS"
+
+    # System / read operations
     QUERY = "QUERY"
     UNDO_LAST = "UNDO_LAST"
     CLARIFY = "CLARIFY"
 
 
 class SheetAction(BaseModel):
-    """Typed action produced by the LLM router and executed by handlers."""
+    """A single typed Google Sheets action."""
 
     intent: IntentType = Field(
-        description=(
-            "Exact spreadsheet operation: APPEND_TO_CELL, UPDATE_CELL, CLEAR_CELL, "
-            "APPEND_ROW, INSERT_ROW (insert a new row at a specific position/above/below a row), "
-            "DELETE_ROW (delete a row by index or label), MOVE_ROW (reorder an existing row "
-            "above/below another row), REMOVE_ITEM (remove one bullet line inside a cell), "
-            "CREATE_TAB, RENAME_TAB, ADD_COLUMN, QUERY, UNDO_LAST, or CLARIFY."
-        )
+        description="Exact Google Sheets tool to execute."
     )
     target_tab: Optional[str] = Field(
         default=None,
-        description="Exact tab title from the live workbook schema (e.g. 'Task Layout', 'Money Mgmg + Audit', 'Therapy').",
+        description="Exact tab title from the live workbook schema (e.g. 'Task Layout', 'Money Mgmg + Audit', 'Sheet206').",
     )
     new_tab_name: Optional[str] = Field(
         default=None,
-        description="New worksheet title when intent is CREATE_TAB or RENAME_TAB.",
+        description="New worksheet title for CREATE_TAB, RENAME_TAB, or DUPLICATE_TAB.",
     )
     cell_ref: Optional[str] = Field(
         default=None,
-        description="A1-notation cell reference inside target_tab (e.g. 'F4', 'B6').",
+        description="Single A1 cell reference (e.g. 'F4', 'B6').",
+    )
+    range_ref: Optional[str] = Field(
+        default=None,
+        description="A1 range reference (e.g. 'A1:F1', 'B2:D5') for WRITE_RANGE, CLEAR_RANGE, FORMAT_RANGE, MERGE_CELLS, UNMERGE_CELLS.",
     )
     row_label: Optional[str] = Field(
         default=None,
@@ -59,7 +77,7 @@ class SheetAction(BaseModel):
     )
     col_header: Optional[str] = Field(
         default=None,
-        description="Human-readable column header (e.g. 'Live Tasks - Irregular', or new header for ADD_COLUMN).",
+        description="Column header name (e.g. 'Live Tasks - Irregular', new header for ADD_COLUMN, target for DELETE_COLUMN/SORT_TAB).",
     )
     row_index: Optional[int] = Field(
         default=None,
@@ -73,24 +91,57 @@ class SheetAction(BaseModel):
     )
     insert_before_label: Optional[str] = Field(
         default=None,
-        description="Row label to insert/move directly ABOVE (e.g. 'Ubermensch').",
+        description="Row label to insert/move directly ABOVE.",
     )
     insert_after_label: Optional[str] = Field(
         default=None,
-        description="Row label to insert/move directly BELOW (e.g. 'Health Maxx').",
+        description="Row label to insert/move directly BELOW.",
     )
     content: Optional[str] = Field(
         default=None,
-        description="Text item to append/remove, or absolute value to write for UPDATE_CELL.",
+        description="Text item to append/remove, absolute value or formula (e.g. '=SUM(B2:B10)') for UPDATE_CELL, or search string for FIND_REPLACE.",
+    )
+    replace_with: Optional[str] = Field(
+        default=None,
+        description="Replacement string for FIND_REPLACE.",
     )
     row_values: Optional[List[str]] = Field(
         default=None,
-        description="Ordered column values for APPEND_ROW, INSERT_ROW, or header row for CREATE_TAB.",
+        description="1D list of values for APPEND_ROW, INSERT_ROW, or header row for CREATE_TAB.",
+    )
+    grid_values: Optional[List[List[str]]] = Field(
+        default=None,
+        description="2D list of rows for WRITE_RANGE.",
     )
     numeric_delta: Optional[float] = Field(
         default=None,
         description="Relative numeric adjustment for UPDATE_CELL (e.g. -2500, +5000).",
     )
+    allow_formula_overwrite: bool = Field(
+        default=False,
+        description="Set true ONLY if the user explicitly asks to write or replace a formula.",
+    )
+    # Formatting & layout fields
+    bold: Optional[bool] = Field(default=None, description="Bold text for FORMAT_RANGE.")
+    italic: Optional[bool] = Field(default=None, description="Italic text for FORMAT_RANGE.")
+    bg_color: Optional[str] = Field(
+        default=None,
+        description="Hex background color like '#1E293B' or '#DCFCE7' for FORMAT_RANGE.",
+    )
+    fg_color: Optional[str] = Field(
+        default=None,
+        description="Hex text color like '#FFFFFF' or '#DC2626' for FORMAT_RANGE.",
+    )
+    font_size: Optional[int] = Field(default=None, ge=6, le=72, description="Font size for FORMAT_RANGE.")
+    align: Optional[str] = Field(
+        default=None,
+        description="Horizontal alignment: 'LEFT', 'CENTER', or 'RIGHT' for FORMAT_RANGE.",
+    )
+    wrap: Optional[bool] = Field(default=None, description="Enable text wrap for FORMAT_RANGE.")
+    freeze_rows: Optional[int] = Field(default=None, ge=0, description="Rows to freeze for FREEZE_PANES.")
+    freeze_cols: Optional[int] = Field(default=None, ge=0, description="Columns to freeze for FREEZE_PANES.")
+    sort_ascending: bool = Field(default=True, description="True for A-Z / low-high, False for descending in SORT_TAB.")
+    # Query & clarify fields
     query_scope: Optional[str] = Field(
         default=None,
         description="Deterministic query type: 'tasks', 'money', 'therapy', 'goa', or 'tab_dump'.",
@@ -103,62 +154,62 @@ class SheetAction(BaseModel):
         default=None,
         description="Short 1-sentence clarification question when intent is CLARIFY.",
     )
-    confidence: float = Field(
-        default=1.0,
-        ge=0.0,
-        le=1.0,
-        description="Router confidence score between 0.0 and 1.0.",
-    )
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     reasoning: Optional[str] = Field(
         default=None,
-        description="Brief 1-sentence explanation of why this tab/cell/operation was chosen.",
+        description="Brief 1-sentence explanation of why this action was chosen.",
     )
 
     @model_validator(mode="after")
     def validate_required_fields_for_intent(self) -> "SheetAction":
-        """Enforce that every intent carries the minimum fields required to run safely."""
+        """Enforce minimum required parameters per tool."""
         if self.intent == IntentType.APPEND_TO_CELL:
             if not self.target_tab or not self.cell_ref or not self.content:
-                raise ValueError(
-                    "APPEND_TO_CELL requires target_tab, cell_ref, and content."
-                )
+                raise ValueError("APPEND_TO_CELL requires target_tab, cell_ref, and content.")
         elif self.intent == IntentType.UPDATE_CELL:
             if not self.target_tab or not self.cell_ref:
                 raise ValueError("UPDATE_CELL requires target_tab and cell_ref.")
             if self.content is None and self.numeric_delta is None:
-                raise ValueError(
-                    "UPDATE_CELL requires either content (absolute value) or numeric_delta."
-                )
+                raise ValueError("UPDATE_CELL requires content or numeric_delta.")
         elif self.intent == IntentType.CLEAR_CELL:
             if not self.target_tab or not self.cell_ref:
                 raise ValueError("CLEAR_CELL requires target_tab and cell_ref.")
+        elif self.intent == IntentType.WRITE_RANGE:
+            if not self.target_tab or not (self.range_ref or self.cell_ref) or not self.grid_values:
+                raise ValueError("WRITE_RANGE requires target_tab, range_ref/cell_ref, and grid_values.")
+        elif self.intent == IntentType.CLEAR_RANGE:
+            if not self.target_tab or not (self.range_ref or self.cell_ref):
+                raise ValueError("CLEAR_RANGE requires target_tab and range_ref.")
+        elif self.intent == IntentType.FIND_REPLACE:
+            if not self.content or self.replace_with is None:
+                raise ValueError("FIND_REPLACE requires content (find) and replace_with.")
         elif self.intent == IntentType.APPEND_ROW:
             if not self.target_tab or not self.row_values:
                 raise ValueError("APPEND_ROW requires target_tab and row_values.")
         elif self.intent == IntentType.INSERT_ROW:
             if not self.target_tab or not self.row_index or not self.row_values:
-                raise ValueError(
-                    "INSERT_ROW requires target_tab, row_index, and row_values."
-                )
+                raise ValueError("INSERT_ROW requires target_tab, row_index, and row_values.")
         elif self.intent == IntentType.DELETE_ROW:
             if not self.target_tab or not self.row_index:
                 raise ValueError("DELETE_ROW requires target_tab and row_index.")
         elif self.intent == IntentType.MOVE_ROW:
             if not self.target_tab or not self.source_row_index or not self.row_index:
-                raise ValueError(
-                    "MOVE_ROW requires target_tab, source_row_index, and destination row_index."
-                )
+                raise ValueError("MOVE_ROW requires target_tab, source_row_index, and row_index.")
+        elif self.intent == IntentType.SORT_TAB:
+            if not self.target_tab:
+                raise ValueError("SORT_TAB requires target_tab.")
         elif self.intent == IntentType.REMOVE_ITEM:
             if not self.target_tab or not self.cell_ref or not self.content:
-                raise ValueError(
-                    "REMOVE_ITEM requires target_tab, cell_ref, and content to match."
-                )
+                raise ValueError("REMOVE_ITEM requires target_tab, cell_ref, and content.")
         elif self.intent == IntentType.CREATE_TAB:
             if not self.new_tab_name:
                 raise ValueError("CREATE_TAB requires new_tab_name.")
         elif self.intent == IntentType.RENAME_TAB:
             if not self.target_tab or not self.new_tab_name:
                 raise ValueError("RENAME_TAB requires target_tab and new_tab_name.")
+        elif self.intent == IntentType.DUPLICATE_TAB:
+            if not self.target_tab or not self.new_tab_name:
+                raise ValueError("DUPLICATE_TAB requires target_tab and new_tab_name.")
         elif self.intent == IntentType.DELETE_TAB:
             if not self.target_tab:
                 raise ValueError("DELETE_TAB requires target_tab.")
@@ -168,12 +219,28 @@ class SheetAction(BaseModel):
         elif self.intent == IntentType.DELETE_COLUMN:
             if not self.target_tab or not self.col_header:
                 raise ValueError("DELETE_COLUMN requires target_tab and col_header.")
+        elif self.intent == IntentType.FORMAT_RANGE:
+            if not self.target_tab or not (self.range_ref or self.cell_ref):
+                raise ValueError("FORMAT_RANGE requires target_tab and range_ref/cell_ref.")
+        elif self.intent == IntentType.FREEZE_PANES:
+            if not self.target_tab:
+                raise ValueError("FREEZE_PANES requires target_tab.")
+        elif self.intent in (IntentType.MERGE_CELLS, IntentType.UNMERGE_CELLS):
+            if not self.target_tab or not self.range_ref:
+                raise ValueError(f"{self.intent.value} requires target_tab and range_ref.")
         elif self.intent == IntentType.CLARIFY:
             if not self.clarify_question:
-                self.clarify_question = (
-                    "Could you clarify which tab or update you meant?"
-                )
+                self.clarify_question = "Could you clarify what change you'd like to make?"
         return self
+
+
+class ActionPlan(BaseModel):
+    """One or more sequential SheetActions generated from a single user message."""
+
+    actions: List[SheetAction] = Field(
+        min_length=1,
+        description="Ordered list of 1 or more SheetActions to execute in sequence.",
+    )
 
 
 class AuditLogEntry(BaseModel):

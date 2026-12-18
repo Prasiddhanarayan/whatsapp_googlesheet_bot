@@ -465,6 +465,138 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         self.assertIn("Sheet206", self.sheets.list_tabs())
         self.assertEqual(self.sheets.get_cell_value("Sheet206", "A2"), "Burpee")
 
+    def test_full_toolkit_range_duplicate_sort_format_find_replace_and_multi_step(self) -> None:
+        bot = BotOrchestrator(sheets=self.sheets, router=ScriptedRouter({}))
+
+        # 1. DUPLICATE_TAB + Undo
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.DUPLICATE_TAB,
+                target_tab="Goa Plan",
+                new_tab_name="Manali Plan",
+            ),
+            original_message="Clone Goa Plan to Manali Plan",
+        )
+        self.assertIn("Manali Plan", self.sheets.list_tabs())
+        bot.handle_message("+91", "undo")
+        self.assertNotIn("Manali Plan", self.sheets.list_tabs())
+
+        # 2. WRITE_RANGE + FIND_REPLACE + SORT_TAB + FORMAT_RANGE + FREEZE + MERGE + CLEAR_RANGE
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(intent=IntentType.CREATE_TAB, new_tab_name="Gym"),
+            original_message="Create Gym tab",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.WRITE_RANGE,
+                target_tab="Gym",
+                range_ref="A1:B3",
+                grid_values=[["Exercise", "Reps"], ["Squats", "20"], ["Bench", "12"]],
+            ),
+            original_message="Populate Gym table",
+        )
+        self.assertEqual(self.sheets.get_cell_value("Gym", "A2"), "Squats")
+
+        r_fr = bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.FIND_REPLACE,
+                target_tab="Gym",
+                content="Bench",
+                replace_with="Bench Press",
+            ),
+            original_message="Replace Bench with Bench Press",
+        )
+        self.assertIn("1 occurrences", r_fr)
+        self.assertEqual(self.sheets.get_cell_value("Gym", "A3"), "Bench Press")
+
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.SORT_TAB,
+                target_tab="Gym",
+                col_header="Exercise",
+                sort_ascending=True,
+            ),
+            original_message="Sort Gym alphabetically",
+        )
+        self.assertEqual(self.sheets.get_cell_value("Gym", "A2"), "Bench Press")
+
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.FORMAT_RANGE,
+                target_tab="Gym",
+                range_ref="A1:B1",
+                bold=True,
+                bg_color="green",
+                align="CENTER",
+                wrap=True,
+            ),
+            original_message="Bold Gym header in green",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.FREEZE_PANES,
+                target_tab="Gym",
+                freeze_rows=1,
+            ),
+            original_message="Freeze top row",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.MERGE_CELLS,
+                target_tab="Gym",
+                range_ref="A5:B5",
+            ),
+            original_message="Merge A5:B5",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.CLEAR_RANGE,
+                target_tab="Gym",
+                range_ref="A3:B3",
+            ),
+            original_message="Clear row 3",
+        )
+        self.assertEqual(self.sheets.get_cell_value("Gym", "A3"), "")
+
+        # 3. Multi-step ActionPlan execution via route_plan
+        class MultiStepStubRouter:
+            def route_plan(self, user_message, sheets, *, pending_context=None):
+                return [
+                    SheetAction(
+                        intent=IntentType.REMOVE_ITEM,
+                        target_tab="Task Layout",
+                        cell_ref="F4",
+                        content="Dental Checkup",
+                    ),
+                    SheetAction(
+                        intent=IntentType.APPEND_TO_CELL,
+                        target_tab="Task Layout",
+                        cell_ref="F3",
+                        row_label="Health Maxx",
+                        col_header="Live Tasks - Irregular",
+                        content="Dental Checkup & clean",
+                    ),
+                ]
+
+            def route(self, user_message, sheets, *, pending_context=None):
+                return self.route_plan(user_message, sheets)[0]
+
+        multi_bot = BotOrchestrator(sheets=self.sheets, router=MultiStepStubRouter())
+        reply = multi_bot.handle_message("+91", "Move Dental Checkup from Look Maxx to Health Maxx")
+        self.assertIn("Removed", reply)
+        self.assertIn("Added", reply)
+        self.assertNotIn("Dental Checkup", self.sheets.get_cell_value("Task Layout", "F4"))
+        self.assertIn("Dental Checkup", self.sheets.get_cell_value("Task Layout", "F3"))
+
 
 class TestSecurity(unittest.TestCase):
     """Verify phone whitelist normalization and Twilio HMAC-SHA1 signature validation."""
