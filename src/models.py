@@ -39,9 +39,13 @@ class IntentType(str, Enum):
 
     # Formatting & layout operations
     FORMAT_RANGE = "FORMAT_RANGE"
+    RESIZE_DIMENSION = "RESIZE_DIMENSION"
+    ADD_DROPDOWN = "ADD_DROPDOWN"
+    SET_TAB_COLOR = "SET_TAB_COLOR"
     FREEZE_PANES = "FREEZE_PANES"
     MERGE_CELLS = "MERGE_CELLS"
     UNMERGE_CELLS = "UNMERGE_CELLS"
+    RAW_BATCH_UPDATE = "RAW_BATCH_UPDATE"
 
     # System / read operations
     QUERY = "QUERY"
@@ -124,20 +128,48 @@ class SheetAction(BaseModel):
     # Formatting & layout fields
     bold: Optional[bool] = Field(default=None, description="Bold text for FORMAT_RANGE.")
     italic: Optional[bool] = Field(default=None, description="Italic text for FORMAT_RANGE.")
+    underline: Optional[bool] = Field(default=None, description="Underline text for FORMAT_RANGE.")
+    strikethrough: Optional[bool] = Field(default=None, description="Strikethrough text for FORMAT_RANGE.")
     bg_color: Optional[str] = Field(
         default=None,
-        description="Hex background color like '#1E293B' or '#DCFCE7' for FORMAT_RANGE.",
+        description="Hex or named background/tab color like '#1E293B', 'green', 'yellow' for FORMAT_RANGE or SET_TAB_COLOR.",
     )
     fg_color: Optional[str] = Field(
         default=None,
-        description="Hex text color like '#FFFFFF' or '#DC2626' for FORMAT_RANGE.",
+        description="Hex or named text color like '#FFFFFF', 'red' for FORMAT_RANGE.",
     )
     font_size: Optional[int] = Field(default=None, ge=6, le=72, description="Font size for FORMAT_RANGE.")
+    font_family: Optional[str] = Field(default=None, description="Font family (e.g. 'Inter', 'Arial', 'Roboto') for FORMAT_RANGE.")
     align: Optional[str] = Field(
         default=None,
         description="Horizontal alignment: 'LEFT', 'CENTER', or 'RIGHT' for FORMAT_RANGE.",
     )
+    valign: Optional[str] = Field(
+        default=None,
+        description="Vertical alignment: 'TOP', 'MIDDLE', or 'BOTTOM' for FORMAT_RANGE.",
+    )
     wrap: Optional[bool] = Field(default=None, description="Enable text wrap for FORMAT_RANGE.")
+    borders: Optional[bool] = Field(default=None, description="Add solid grid borders around cells in FORMAT_RANGE.")
+    border_color: Optional[str] = Field(default=None, description="Border color hex or name for FORMAT_RANGE.")
+    number_format: Optional[str] = Field(
+        default=None,
+        description="Number format pattern or preset: 'CURRENCY_INR', 'PERCENT', 'NUMBER', 'DATE', or custom pattern like '₹#,##0'.",
+    )
+    dimension: Optional[str] = Field(
+        default=None,
+        description="'COLUMNS' or 'ROWS' for RESIZE_DIMENSION.",
+    )
+    start_index: Optional[int] = Field(default=None, ge=1, description="1-based start row/column index for RESIZE_DIMENSION.")
+    end_index: Optional[int] = Field(default=None, ge=1, description="1-based inclusive end row/column index for RESIZE_DIMENSION.")
+    pixel_size: Optional[int] = Field(default=None, ge=10, le=2000, description="Pixel width/height for RESIZE_DIMENSION (omit for auto-fit).")
+    dropdown_values: Optional[List[str]] = Field(
+        default=None,
+        description="Allowed dropdown options for ADD_DROPDOWN (e.g. ['Not Started', 'In Progress', 'Done']).",
+    )
+    raw_requests_json: Optional[str] = Field(
+        default=None,
+        description="JSON string of a list of native Google Sheets API v4 batchUpdate request objects for RAW_BATCH_UPDATE.",
+    )
     freeze_rows: Optional[int] = Field(default=None, ge=0, description="Rows to freeze for FREEZE_PANES.")
     freeze_cols: Optional[int] = Field(default=None, ge=0, description="Columns to freeze for FREEZE_PANES.")
     sort_ascending: bool = Field(default=True, description="True for A-Z / low-high, False for descending in SORT_TAB.")
@@ -222,6 +254,18 @@ class SheetAction(BaseModel):
         elif self.intent == IntentType.FORMAT_RANGE:
             if not self.target_tab or not (self.range_ref or self.cell_ref):
                 raise ValueError("FORMAT_RANGE requires target_tab and range_ref/cell_ref.")
+        elif self.intent == IntentType.RESIZE_DIMENSION:
+            if not self.target_tab:
+                raise ValueError("RESIZE_DIMENSION requires target_tab.")
+        elif self.intent == IntentType.ADD_DROPDOWN:
+            if not self.target_tab or not (self.range_ref or self.cell_ref) or not self.dropdown_values:
+                raise ValueError("ADD_DROPDOWN requires target_tab, range_ref, and dropdown_values.")
+        elif self.intent == IntentType.SET_TAB_COLOR:
+            if not self.target_tab or not self.bg_color:
+                raise ValueError("SET_TAB_COLOR requires target_tab and bg_color.")
+        elif self.intent == IntentType.RAW_BATCH_UPDATE:
+            if not self.raw_requests_json:
+                raise ValueError("RAW_BATCH_UPDATE requires raw_requests_json.")
         elif self.intent == IntentType.FREEZE_PANES:
             if not self.target_tab:
                 raise ValueError("FREEZE_PANES requires target_tab.")

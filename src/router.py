@@ -104,10 +104,14 @@ COMPLETE GOOGLE SHEETS TOOLKIT:
    - WRITE_RANGE: target_tab + range_ref (e.g. 'A1:C3') + grid_values (2D array of strings).
    - CLEAR_RANGE: target_tab + range_ref (e.g. 'A5:F5').
    - FIND_REPLACE: content (text to find) + replace_with + optional target_tab (omit target_tab to replace across all tabs).
-5. FORMATTING & LAYOUT:
-   - FORMAT_RANGE: target_tab + range_ref (e.g. 'A1:F1') + any of bold, italic, bg_color (hex or color name like 'green', 'yellow', '#1E293B'), fg_color, font_size, align ('LEFT'/'CENTER'/'RIGHT'), wrap.
+5. FORMATTING, LAYOUT & UNIVERSAL ESCAPE HATCH:
+   - FORMAT_RANGE: target_tab + range_ref (e.g. 'A1:F1') + any of bold, italic, underline, strikethrough, bg_color, fg_color, font_size, font_family, align ('LEFT'/'CENTER'/'RIGHT'), valign ('TOP'/'MIDDLE'/'BOTTOM'), wrap, borders (true), border_color, number_format ('CURRENCY_INR'/'PERCENT'/'NUMBER'/'DATE' or custom pattern).
+   - RESIZE_DIMENSION: target_tab + dimension ('COLUMNS' or 'ROWS') + start_index + end_index + optional pixel_size (omit pixel_size for auto-fit!).
+   - ADD_DROPDOWN: target_tab + range_ref + dropdown_values (e.g. ['Not Started', 'In Progress', 'Done']).
+   - SET_TAB_COLOR: target_tab + bg_color (e.g. 'green' or '#10B981').
    - FREEZE_PANES: target_tab + freeze_rows / freeze_cols.
    - MERGE_CELLS / UNMERGE_CELLS: target_tab + range_ref.
+   - RAW_BATCH_UPDATE: For ANY specialized Google Sheets API v4 operation not covered above (conditional formatting, alternating row colors/banding, hiding rows/columns, basic filters, charts, custom borders, text rotation, etc.) — pass target_tab and raw_requests_json (JSON array of Google Sheets API v4 batchUpdate request objects, using the tab's real numeric sheetId shown above or "__SHEET_ID__"). NEVER say you cannot format or edit something!
 6. MULTI-STEP PLANS:
    - Emit multiple actions in `actions` whenever the user asks for multiple things!
      * "Move 'book dentist' from Look Maxx to Health Maxx" -> [REMOVE_ITEM on Task Layout!F4, APPEND_TO_CELL on Task Layout!F3]
@@ -291,8 +295,8 @@ def resolve_action_dict(
                         resolved["cell_ref"] = f"{index_to_col_letter(c_idx)}3"
                         break
 
-    # 6. Allow range_ref <-> cell_ref interchangeability for FORMAT_RANGE / CLEAR_RANGE / WRITE_RANGE
-    if intent in ("FORMAT_RANGE", "CLEAR_RANGE", "WRITE_RANGE") and not resolved.get("range_ref") and resolved.get("cell_ref"):
+    # 6. Allow range_ref <-> cell_ref interchangeability for range tools
+    if intent in ("FORMAT_RANGE", "CLEAR_RANGE", "WRITE_RANGE", "ADD_DROPDOWN") and not resolved.get("range_ref") and resolved.get("cell_ref"):
         resolved["range_ref"] = resolved["cell_ref"]
 
     # 7. Fallback content if APPEND_TO_CELL / REMOVE_ITEM omitted content

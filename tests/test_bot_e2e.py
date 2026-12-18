@@ -532,12 +532,56 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
                 target_tab="Gym",
                 range_ref="A1:B1",
                 bold=True,
+                underline=True,
                 bg_color="green",
+                borders=True,
+                number_format="CURRENCY_INR",
                 align="CENTER",
+                valign="MIDDLE",
                 wrap=True,
             ),
-            original_message="Bold Gym header in green",
+            original_message="Bold Gym header in green with borders",
         )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.RESIZE_DIMENSION,
+                target_tab="Gym",
+                dimension="COLUMNS",
+                start_index=1,
+                end_index=3,
+            ),
+            original_message="Auto-fit columns A to C",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.ADD_DROPDOWN,
+                target_tab="Gym",
+                range_ref="C2:C20",
+                dropdown_values=["Todo", "Done"],
+            ),
+            original_message="Add Todo/Done dropdown",
+        )
+        bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.SET_TAB_COLOR,
+                target_tab="Gym",
+                bg_color="blue",
+            ),
+            original_message="Color Gym tab blue",
+        )
+        r_raw = bot.execute_action(
+            sender="+91",
+            action=SheetAction(
+                intent=IntentType.RAW_BATCH_UPDATE,
+                target_tab="Gym",
+                raw_requests_json='[{"addBanding": {"bandedRange": {"range": {"sheetId": "__SHEET_ID__"}}}}]',
+            ),
+            original_message="Add alternating row banding",
+        )
+        self.assertIn("Applied 1 custom Google Sheets API update", r_raw)
         bot.execute_action(
             sender="+91",
             action=SheetAction(

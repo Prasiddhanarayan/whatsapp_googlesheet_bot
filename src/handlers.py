@@ -528,7 +528,7 @@ def handle_sort_tab(
 def handle_format_range(
     action: SheetAction, sheets: BaseSheetsClient, original_message: str
 ) -> str:
-    """Apply formatting (bold, italic, colors, font size, alignment, wrap) to an A1 range."""
+    """Apply rich formatting (bold, italic, underline, strikethrough, colors, borders, number format, etc.)."""
     tab = (action.target_tab or "").strip()
     target_range = (action.range_ref or action.cell_ref or "A1").upper()
     sheets.format_range(
@@ -536,13 +536,78 @@ def handle_format_range(
         target_range,
         bold=action.bold,
         italic=action.italic,
+        underline=action.underline,
+        strikethrough=action.strikethrough,
         bg_color=action.bg_color,
         fg_color=action.fg_color,
         font_size=action.font_size,
+        font_family=action.font_family,
         align=action.align,
+        valign=action.valign,
         wrap=action.wrap,
+        borders=action.borders,
+        border_color=action.border_color,
+        number_format=action.number_format,
     )
     return f"Formatted *{tab}!{target_range}*.{_why_line(action)}"
+
+
+def handle_resize_dimension(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Auto-fit or set explicit width/height on columns or rows."""
+    tab = (action.target_tab or "").strip()
+    dim = (action.dimension or "COLUMNS").upper()
+    start = action.start_index or 1
+    end = action.end_index or max(start, 10)
+    sheets.resize_dimension(
+        tab,
+        dimension=dim,
+        start_index=start,
+        end_index=end,
+        pixel_size=action.pixel_size,
+    )
+    mode = f"{action.pixel_size}px" if action.pixel_size else "auto-fit"
+    return f"Resized {dim.lower()} {start}..{end} on *{tab}* ({mode}).{_why_line(action)}"
+
+
+def handle_add_dropdown(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Add a dropdown data validation rule to an A1 range."""
+    tab = (action.target_tab or "").strip()
+    target_range = (action.range_ref or action.cell_ref or "A2:A50").upper()
+    opts = action.dropdown_values or []
+    sheets.add_dropdown(tab, target_range, opts)
+    return (
+        f"Added dropdown ({', '.join(opts)}) on *{tab}!{target_range}*.{_why_line(action)}"
+    )
+
+
+def handle_set_tab_color(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Set the color strip of a worksheet tab."""
+    tab = (action.target_tab or "").strip()
+    color = action.bg_color or "green"
+    sheets.set_tab_color(tab, color)
+    return f"Updated tab color of *{tab}* to {color}.{_why_line(action)}"
+
+
+def handle_raw_batch_update(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Execute arbitrary Google Sheets API v4 batchUpdate requests."""
+    raw_text = (action.raw_requests_json or "").strip()
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, dict):
+        requests = parsed.get("requests", [parsed])
+    elif isinstance(parsed, list):
+        requests = parsed
+    else:
+        raise ValueError("raw_requests_json must be a JSON list of batchUpdate request dicts.")
+    count = sheets.raw_batch_update(requests, target_tab=action.target_tab)
+    return f"Applied {count} custom Google Sheets API update(s).{_why_line(action)}"
 
 
 def handle_freeze_panes(
@@ -748,6 +813,14 @@ class BotOrchestrator:
                 return handle_delete_column(action, self.sheets, original_message)
             if action.intent == IntentType.FORMAT_RANGE:
                 return handle_format_range(action, self.sheets, original_message)
+            if action.intent == IntentType.RESIZE_DIMENSION:
+                return handle_resize_dimension(action, self.sheets, original_message)
+            if action.intent == IntentType.ADD_DROPDOWN:
+                return handle_add_dropdown(action, self.sheets, original_message)
+            if action.intent == IntentType.SET_TAB_COLOR:
+                return handle_set_tab_color(action, self.sheets, original_message)
+            if action.intent == IntentType.RAW_BATCH_UPDATE:
+                return handle_raw_batch_update(action, self.sheets, original_message)
             if action.intent == IntentType.FREEZE_PANES:
                 return handle_freeze_panes(action, self.sheets, original_message)
             if action.intent in (IntentType.MERGE_CELLS, IntentType.UNMERGE_CELLS):

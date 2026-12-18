@@ -193,13 +193,50 @@ class BaseSheetsClient(ABC):
         *,
         bold: Optional[bool] = None,
         italic: Optional[bool] = None,
+        underline: Optional[bool] = None,
+        strikethrough: Optional[bool] = None,
         bg_color: Optional[str] = None,
         fg_color: Optional[str] = None,
         font_size: Optional[int] = None,
+        font_family: Optional[str] = None,
         align: Optional[str] = None,
+        valign: Optional[str] = None,
         wrap: Optional[bool] = None,
+        borders: Optional[bool] = None,
+        border_color: Optional[str] = None,
+        number_format: Optional[str] = None,
     ) -> None:
         """Apply visual formatting to an A1 range."""
+
+    @abstractmethod
+    def resize_dimension(
+        self,
+        tab: str,
+        *,
+        dimension: str = "COLUMNS",
+        start_index: int = 1,
+        end_index: int = 10,
+        pixel_size: Optional[int] = None,
+    ) -> None:
+        """Auto-fit or set explicit pixel size on columns or rows."""
+
+    @abstractmethod
+    def add_dropdown(self, tab: str, range_a1: str, options: Sequence[str]) -> None:
+        """Attach a dropdown data validation list to an A1 range."""
+
+    @abstractmethod
+    def set_tab_color(self, tab: str, color_str: str) -> None:
+        """Set the color strip of a worksheet tab."""
+
+    @abstractmethod
+    def raw_batch_update(
+        self, requests: List[Dict[str, Any]], *, target_tab: Optional[str] = None
+    ) -> int:
+        """Execute arbitrary Google Sheets API v4 batchUpdate requests."""
+
+    def get_tab_id(self, tab: str) -> int:
+        """Return numeric Google Sheets sheetId for a tab (overridden in GSpreadSheetsClient)."""
+        return 0
 
     @abstractmethod
     def freeze_panes(
@@ -313,7 +350,8 @@ class BaseSheetsClient(ABC):
         self, tab: str, values: List[List[str]], formulas: List[List[str]]
     ) -> str:
         """Build a concise, exact coordinate map of a single tab for schema-aware routing."""
-        lines = [f"### TAB: {tab}"]
+        tab_id = self.get_tab_id(tab)
+        lines = [f"### TAB: {tab} (sheetId={tab_id})"]
         if not values:
             lines.append("  (empty tab)")
             return "\n".join(lines)
@@ -655,6 +693,9 @@ class GSpreadSheetsClient(BaseSheetsClient):
         ws.sort((col_idx, order), range=f"A{start_row}:{end_col}{end_row}")
         self._schema_cache = None
 
+    def get_tab_id(self, tab: str) -> int:
+        return int(self._ws(tab).id)
+
     def format_range(
         self,
         tab: str,
@@ -662,11 +703,18 @@ class GSpreadSheetsClient(BaseSheetsClient):
         *,
         bold: Optional[bool] = None,
         italic: Optional[bool] = None,
+        underline: Optional[bool] = None,
+        strikethrough: Optional[bool] = None,
         bg_color: Optional[str] = None,
         fg_color: Optional[str] = None,
         font_size: Optional[int] = None,
+        font_family: Optional[str] = None,
         align: Optional[str] = None,
+        valign: Optional[str] = None,
         wrap: Optional[bool] = None,
+        borders: Optional[bool] = None,
+        border_color: Optional[str] = None,
+        number_format: Optional[str] = None,
     ) -> None:
         ws = self._ws(tab)
         fmt: Dict[str, Any] = {}
@@ -675,8 +723,14 @@ class GSpreadSheetsClient(BaseSheetsClient):
             text_fmt["bold"] = bold
         if italic is not None:
             text_fmt["italic"] = italic
+        if underline is not None:
+            text_fmt["underline"] = underline
+        if strikethrough is not None:
+            text_fmt["strikethrough"] = strikethrough
         if font_size is not None:
             text_fmt["fontSize"] = font_size
+        if font_family:
+            text_fmt["fontFamily"] = font_family
         if fg_color:
             text_fmt["foregroundColor"] = hex_to_sheets_rgb(fg_color)
         if text_fmt:
@@ -685,10 +739,107 @@ class GSpreadSheetsClient(BaseSheetsClient):
             fmt["backgroundColor"] = hex_to_sheets_rgb(bg_color)
         if align:
             fmt["horizontalAlignment"] = align.upper()
+        if valign:
+            fmt["verticalAlignment"] = valign.upper()
         if wrap is not None:
             fmt["wrapStrategy"] = "WRAP" if wrap else "OVERFLOW_CELL"
+        if borders:
+            b_rgb = hex_to_sheets_rgb(border_color or "#94A3B8")
+            edge = {"style": "SOLID", "color": b_rgb}
+            fmt["borders"] = {"top": edge, "bottom": edge, "left": edge, "right": edge}
+        if number_format:
+            presets = {
+                "CURRENCY_INR": ("CURRENCY", "₹#,##0"),
+                "PERCENT": ("PERCENT", "0.0%"),
+                "NUMBER": ("NUMBER", "#,##0"),
+                "DATE": ("DATE", "dd-mmm-yyyy"),
+            }
+            key = number_format.strip().upper()
+            if key in presets:
+                nf_type, pattern = presets[key]
+                fmt["numberFormat"] = {"type": nf_type, "pattern": pattern}
+            else:
+                fmt["numberFormat"] = {"type": "NUMBER", "pattern": number_format}
         if fmt:
             ws.format(range_a1, fmt)
+
+    def resize_dimension(
+        self,
+        tab: str,
+        *,
+        dimension: str = "COLUMNS",
+        start_index: int = 1,
+        end_index: int = 10,
+        pixel_size: Optional[int] = None,
+    ) -> None:
+        ws = self._ws(tab)
+        dim = "ROWS" if (dimension or "").upper().startswith("ROW") else "COLUMNS"
+        dim_range = {
+            "sheetId": ws.id,
+            "dimension": dim,
+            "startIndex": max(0, start_index - 1),
+            "endIndex": max(start_index, end_index),
+        }
+        if pixel_size is not None:
+            req = {
+                "updateDimensionProperties": {
+                    "range": dim_range,
+                    "properties": {"pixelSize": int(pixel_size)},
+                    "fields": "pixelSize",
+                }
+            }
+        else:
+            req = {"autoResizeDimensions": {"dimensions": dim_range}}
+        self._spreadsheet.batch_update({"requests": [req]})
+
+    def add_dropdown(self, tab: str, range_a1: str, options: Sequence[str]) -> None:
+        ws = self._ws(tab)
+        parts = range_a1.split(":")
+        r1, c1 = parse_a1(parts[0])
+        r2, c2 = parse_a1(parts[1]) if len(parts) > 1 else (r1, c1)
+        req = {
+            "setDataValidation": {
+                "range": {
+                    "sheetId": ws.id,
+                    "startRowIndex": r1 - 1,
+                    "endRowIndex": r2,
+                    "startColumnIndex": c1 - 1,
+                    "endColumnIndex": c2,
+                },
+                "rule": {
+                    "condition": {
+                        "type": "ONE_OF_LIST",
+                        "values": [{"userEnteredValue": str(opt)} for opt in options],
+                    },
+                    "showCustomUi": True,
+                    "strict": False,
+                },
+            }
+        }
+        self._spreadsheet.batch_update({"requests": [req]})
+
+    def set_tab_color(self, tab: str, color_str: str) -> None:
+        ws = self._ws(tab)
+        rgb = hex_to_sheets_rgb(color_str)
+        req = {
+            "updateSheetProperties": {
+                "properties": {"sheetId": ws.id, "tabColor": rgb},
+                "fields": "tabColor",
+            }
+        }
+        self._spreadsheet.batch_update({"requests": [req]})
+
+    def raw_batch_update(
+        self, requests: List[Dict[str, Any]], *, target_tab: Optional[str] = None
+    ) -> int:
+        resolved_requests = requests
+        if target_tab:
+            sid = self.get_tab_id(target_tab)
+            serialized = json.dumps(requests).replace('"__SHEET_ID__"', str(sid)).replace('"{SHEET_ID}"', str(sid))
+            resolved_requests = json.loads(serialized)
+        self._spreadsheet.batch_update({"requests": resolved_requests})
+        self._schema_cache = None
+        return len(resolved_requests)
 
     def freeze_panes(
         self, tab: str, *, rows: Optional[int] = None, cols: Optional[int] = None
@@ -908,17 +1059,51 @@ class InMemorySheetsClient(BaseSheetsClient):
         *,
         bold: Optional[bool] = None,
         italic: Optional[bool] = None,
+        underline: Optional[bool] = None,
+        strikethrough: Optional[bool] = None,
         bg_color: Optional[str] = None,
         fg_color: Optional[str] = None,
         font_size: Optional[int] = None,
+        font_family: Optional[str] = None,
         align: Optional[str] = None,
+        valign: Optional[str] = None,
         wrap: Optional[bool] = None,
+        borders: Optional[bool] = None,
+        border_color: Optional[str] = None,
+        number_format: Optional[str] = None,
     ) -> None:
         self._ensure_tab(tab)
         if bg_color:
             hex_to_sheets_rgb(bg_color)
         if fg_color:
             hex_to_sheets_rgb(fg_color)
+        if border_color:
+            hex_to_sheets_rgb(border_color)
+
+    def resize_dimension(
+        self,
+        tab: str,
+        *,
+        dimension: str = "COLUMNS",
+        start_index: int = 1,
+        end_index: int = 10,
+        pixel_size: Optional[int] = None,
+    ) -> None:
+        self._ensure_tab(tab)
+
+    def add_dropdown(self, tab: str, range_a1: str, options: Sequence[str]) -> None:
+        self._ensure_tab(tab)
+
+    def set_tab_color(self, tab: str, color_str: str) -> None:
+        self._ensure_tab(tab)
+        hex_to_sheets_rgb(color_str)
+
+    def raw_batch_update(
+        self, requests: List[Dict[str, Any]], *, target_tab: Optional[str] = None
+    ) -> int:
+        if target_tab:
+            self._ensure_tab(target_tab)
+        return len(requests)
 
     def freeze_panes(
         self, tab: str, *, rows: Optional[int] = None, cols: Optional[int] = None
