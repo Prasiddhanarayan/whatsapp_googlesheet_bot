@@ -17,8 +17,6 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.1-flash-lite
-      - key: APP_ACCESS_PIN
-        sync: false
       - key: BOT_TIMEZONE
         value: Asia/Kolkata
       - key: TWILIO_ACCOUNT_SID

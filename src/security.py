@@ -61,13 +61,3 @@ def verify_twilio_signature(
     expected = compute_twilio_signature(url, params, auth_token)
     return hmac.compare_digest(expected, signature_header.strip())
 
-
-def verify_access_pin(provided_pin: str, expected_pin: str) -> bool:
-    """Constant-time verification of the private PIN protecting the Mobile Voice PWA."""
-    if not expected_pin:
-        # Local dev convenience when APP_ACCESS_PIN is left blank
-        return True
-    if not provided_pin:
-        return False
-    return hmac.compare_digest(provided_pin.strip(), expected_pin.strip())
-

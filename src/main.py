@@ -15,7 +15,7 @@ from src.config import Settings
 from src.digest import build_weekly_digest
 from src.handlers import BotOrchestrator, ClarificationStore
 from src.router import GeminiRouter
-from src.security import is_sender_allowed, verify_access_pin, verify_twilio_signature
+from src.security import is_sender_allowed, verify_twilio_signature
 from src.sheets_client import (
     BaseSheetsClient,
     GSpreadSheetsClient,
@@ -105,10 +105,6 @@ def create_app(
     app.state.orchestrator = bot
     app.state.mode = mode
 
-    def require_pin(x_access_pin: str) -> None:
-        if not verify_access_pin(x_access_pin, cfg.app_access_pin):
-            raise HTTPException(status_code=401, detail="Invalid or missing access PIN.")
-
     # ------------------------------------------------------------------
     # Mobile Voice Web App (PWA) static routes — zero extra apps needed
     # ------------------------------------------------------------------
@@ -136,22 +132,18 @@ def create_app(
         }
 
     # ------------------------------------------------------------------
-    # PIN-protected Mobile PWA & Siri Shortcut API endpoints
+    # Mobile PWA & Siri Shortcut API endpoints
     # ------------------------------------------------------------------
     @app.get("/api/auth-check")
-    def api_auth_check(x_access_pin: str = Header(default="")) -> Dict[str, object]:
+    def api_auth_check() -> Dict[str, object]:
         return {
             "mode": app.state.mode,
-            "pin_required": bool(cfg.app_access_pin),
-            "authorized": verify_access_pin(x_access_pin, cfg.app_access_pin),
+            "pin_required": False,
+            "authorized": True,
         }
 
     @app.post("/api/message")
-    def api_message(
-        payload: MessageRequest,
-        x_access_pin: str = Header(default=""),
-    ) -> Dict[str, object]:
-        require_pin(x_access_pin)
+    def api_message(payload: MessageRequest) -> Dict[str, object]:
         try:
             reply = bot.handle_message(sender=payload.sender, message_text=payload.message)
         except Exception as exc:
@@ -164,11 +156,7 @@ def create_app(
         }
 
     @app.post("/api/voice")
-    async def api_voice(
-        audio: UploadFile = File(...),
-        x_access_pin: str = Header(default=""),
-    ) -> Dict[str, object]:
-        require_pin(x_access_pin)
+    async def api_voice(audio: UploadFile = File(...)) -> Dict[str, object]:
         audio_bytes = await audio.read()
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="Empty audio file uploaded.")
@@ -205,14 +193,12 @@ def create_app(
         }
 
     @app.post("/api/undo")
-    def api_undo(x_access_pin: str = Header(default="")) -> Dict[str, str]:
-        require_pin(x_access_pin)
+    def api_undo() -> Dict[str, str]:
         reply = bot.handle_message(sender="mobile-web", message_text="undo")
         return {"reply": reply}
 
     @app.get("/api/digest")
-    def api_digest(x_access_pin: str = Header(default="")) -> Dict[str, str]:
-        require_pin(x_access_pin)
+    def api_digest() -> Dict[str, str]:
         digest_text = build_weekly_digest(sheets, timezone_name=cfg.bot_timezone)
         return {"digest": digest_text}
 

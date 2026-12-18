@@ -288,65 +288,6 @@
     }
 
     .send-btn:active { transform: scale(0.96); }
-
-    /* PIN Modal */
-    .pin-overlay {
-      position: fixed;
-      inset: 0;
-      background: rgba(11, 17, 32, 0.96);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      z-index: 100;
-    }
-
-    .pin-overlay.visible { display: flex; }
-
-    .pin-card {
-      width: 100%;
-      max-width: 340px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 24px;
-      text-align: center;
-    }
-
-    .pin-card h3 { margin: 0 0 8px; font-size: 18px; }
-    .pin-card p { margin: 0 0 16px; font-size: 13px; color: var(--muted); }
-
-    .pin-input {
-      width: 100%;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-      font-size: 18px;
-      text-align: center;
-      letter-spacing: 4px;
-      margin-bottom: 12px;
-    }
-
-    .pin-submit {
-      width: 100%;
-      padding: 12px;
-      border-radius: 12px;
-      border: none;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: #06281e;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-
-    .pin-error {
-      color: #fca5a5;
-      font-size: 12px;
-      margin-top: 10px;
-      min-height: 16px;
-    }
   </style>
 </head>
 <body>
@@ -361,7 +302,6 @@
       </div>
       <div class="header-actions">
         <button class="chip-btn" id="digestBtn">Digest</button>
-        <button class="chip-btn" id="lockBtn" style="display:none;">Lock</button>
       </div>
     </header>
 
@@ -396,18 +336,7 @@
     </section>
   </div>
 
-  <div class="pin-overlay" id="pinOverlay">
-    <div class="pin-card">
-      <h3>Unlock Charter Royale</h3>
-      <p>Enter your private access PIN once — it stays saved on this device.</p>
-      <input class="pin-input" id="pinInput" type="password" inputmode="numeric" placeholder="••••" />
-      <button class="pin-submit" id="pinSubmit">Unlock</button>
-      <div class="pin-error" id="pinError"></div>
-    </div>
-  </div>
-
   <script>
-    const PIN_KEY = "charter_royale_access_pin";
     const feed = document.getElementById("feed");
     const emptyState = document.getElementById("emptyState");
     const micBtn = document.getElementById("micBtn");
@@ -417,12 +346,7 @@
     const textForm = document.getElementById("textForm");
     const textInput = document.getElementById("textInput");
     const digestBtn = document.getElementById("digestBtn");
-    const lockBtn = document.getElementById("lockBtn");
     const modeLabel = document.getElementById("modeLabel");
-    const pinOverlay = document.getElementById("pinOverlay");
-    const pinInput = document.getElementById("pinInput");
-    const pinSubmit = document.getElementById("pinSubmit");
-    const pinError = document.getElementById("pinError");
 
     let mediaRecorder = null;
     let audioChunks = [];
@@ -430,17 +354,6 @@
     let recordTimer = null;
     let recordSeconds = 0;
     let isBusy = false;
-
-    function getPin() {
-      return localStorage.getItem(PIN_KEY) || "";
-    }
-
-    function authHeaders(extra = {}) {
-      const headers = { ...extra };
-      const pin = getPin();
-      if (pin) headers["X-Access-Pin"] = pin;
-      return headers;
-    }
 
     function escapeHtml(str) {
       return str
@@ -485,46 +398,15 @@
       micStatus.textContent = statusText || "Tap mic to speak (English / Hinglish)";
     }
 
-    async function checkHealthAndAuth() {
+    async function checkHealth() {
       try {
-        const res = await fetch("/api/auth-check", { headers: authHeaders() });
+        const res = await fetch("/health");
         const data = await res.json();
         modeLabel.textContent = data.mode === "live" ? "Live Google Sheet" : "Offline Dry-Run";
-        if (data.pin_required) {
-          lockBtn.style.display = "inline-block";
-          if (!data.authorized) {
-            pinOverlay.classList.add("visible");
-          }
-        }
       } catch {
         modeLabel.textContent = "Offline";
       }
     }
-
-    pinSubmit.onclick = async () => {
-      const candidate = pinInput.value.trim();
-      if (!candidate) return;
-      pinError.textContent = "";
-      localStorage.setItem(PIN_KEY, candidate);
-      const res = await fetch("/api/auth-check", { headers: authHeaders() });
-      const data = await res.json();
-      if (data.authorized) {
-        pinOverlay.classList.remove("visible");
-        pinInput.value = "";
-      } else {
-        localStorage.removeItem(PIN_KEY);
-        pinError.textContent = "Incorrect PIN. Try again.";
-      }
-    };
-
-    pinInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") pinSubmit.click();
-    });
-
-    lockBtn.onclick = () => {
-      localStorage.removeItem(PIN_KEY);
-      pinOverlay.classList.add("visible");
-    };
 
     async function sendTextMessage(message) {
       if (!message.trim() || isBusy) return;
@@ -533,14 +415,9 @@
       try {
         const res = await fetch("/api/message", {
           method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message }),
         });
-        if (res.status === 401 || res.status === 403) {
-          pinOverlay.classList.add("visible");
-          addBubble("bot", "Session locked. Please enter your access PIN.");
-          return;
-        }
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Request failed");
         addBubble("bot", data.reply, { canUndo: Boolean(data.can_undo) });
@@ -554,10 +431,7 @@
     async function runUndo() {
       setBusy(true, "Reverting last edit…");
       try {
-        const res = await fetch("/api/undo", {
-          method: "POST",
-          headers: authHeaders(),
-        });
+        const res = await fetch("/api/undo", { method: "POST" });
         const data = await res.json();
         addBubble("bot", data.reply || "Undo completed.");
       } catch (err) {
@@ -571,11 +445,7 @@
       if (isBusy) return;
       setBusy(true, "Building Weekly Digest…");
       try {
-        const res = await fetch("/api/digest", { headers: authHeaders() });
-        if (res.status === 401 || res.status === 403) {
-          pinOverlay.classList.add("visible");
-          return;
-        }
+        const res = await fetch("/api/digest");
         const data = await res.json();
         addBubble("bot", data.digest);
       } catch (err) {
@@ -674,14 +544,8 @@
 
         const res = await fetch("/api/voice", {
           method: "POST",
-          headers: authHeaders(),
           body: formData,
         });
-        if (res.status === 401 || res.status === 403) {
-          pinOverlay.classList.add("visible");
-          addBubble("bot", "Session locked. Please enter your access PIN.");
-          return;
-        }
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Voice upload failed");
 
@@ -705,7 +569,7 @@
       }
     };
 
-    checkHealthAndAuth();
+    checkHealth();
   </script>
 </body>
 </html>

@@ -32,7 +32,6 @@ class Settings:
 
     allowed_phone_number: str = ""
     verify_twilio_signature: bool = False
-    app_access_pin: str = ""
 
     bot_timezone: str = "Asia/Kolkata"
     clarify_ttl_seconds: int = 300
@@ -58,7 +57,6 @@ class Settings:
             ).strip(),
             allowed_phone_number=os.getenv("ALLOWED_PHONE_NUMBER", "").strip(),
             verify_twilio_signature=verify_raw in ("1", "true", "yes", "on"),
-            app_access_pin=os.getenv("APP_ACCESS_PIN", "").strip(),
             bot_timezone=os.getenv("BOT_TIMEZONE", "Asia/Kolkata").strip() or "Asia/Kolkata",
             clarify_ttl_seconds=int(os.getenv("CLARIFY_TTL_SECONDS", "300")),
             digest_cron_secret=os.getenv("DIGEST_CRON_SECRET", "").strip(),
