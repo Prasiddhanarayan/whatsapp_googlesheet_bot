@@ -263,6 +263,28 @@ def resolve_action_dict(
     return resolved
 
 
+def extract_json_object(raw_text: str) -> dict:
+    """Safely parse a JSON object from Gemini output, stripping fences or trailing text."""
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    start = text.find("{")
+    if start != -1:
+        decoder = json.JSONDecoder()
+        obj, _ = decoder.raw_decode(text, start)
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError(f"Could not extract valid JSON action from model output: {text[:120]!r}")
+
+
 FALLBACK_GEMINI_MODELS = (
     "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
@@ -369,6 +391,6 @@ class GeminiRouter:
                 confidence=0.0,
             )
 
-        data = json.loads(raw_text)
+        data = extract_json_object(raw_text)
         normalized = resolve_action_dict(data, sheets, user_message)
         return SheetAction.model_validate(normalized)

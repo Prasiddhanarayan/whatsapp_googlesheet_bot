@@ -16,7 +16,12 @@ from src.digest import build_weekly_digest
 from src.handlers import BotOrchestrator, ClarificationStore
 from src.models import IntentType, SheetAction
 from src.query_engine import compute_money_snapshot, format_inr
-from src.router import UNDO_PATTERNS, build_router_prompt, resolve_action_dict
+from src.router import (
+    UNDO_PATTERNS,
+    build_router_prompt,
+    extract_json_object,
+    resolve_action_dict,
+)
 from src.security import (
     compute_twilio_signature,
     is_sender_allowed,
@@ -28,6 +33,7 @@ from src.sheets_client import (
     BaseSheetsClient,
     FormulaProtectedError,
     create_charter_royale_fixture,
+    parse_service_account_json,
 )
 
 
@@ -122,6 +128,16 @@ class TestModelsValidation(unittest.TestCase):
         money_resolved = resolve_action_dict(money_raw, sheets, "spent 1500 from hdfc")
         money_act = SheetAction.model_validate(money_resolved)
         self.assertEqual(money_act.cell_ref, "B6")
+
+    def test_tolerant_json_parsers(self) -> None:
+        # Missing leading '{' (exact "Extra data: line 1 column 7" failure mode)
+        clipped = '"type": "service_account", "project_id": "demo"}'
+        parsed = parse_service_account_json(clipped)
+        self.assertEqual(parsed["type"], "service_account")
+
+        # Markdown-fenced + trailing text from LLM
+        fenced = '```json\n{"intent": "UNDO_LAST"}\n``` extra note'
+        self.assertEqual(extract_json_object(fenced)["intent"], "UNDO_LAST")
 
 
 class TestCharterRoyaleScenarios(unittest.TestCase):

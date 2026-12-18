@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -312,6 +313,48 @@ class BaseSheetsClient(ABC):
         return "\n".join(lines)
 
 
+def parse_service_account_json(raw: str) -> dict:
+    """Parse GOOGLE_SERVICE_ACCOUNT_JSON tolerantly (handles missing braces, quotes, or base64)."""
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("GOOGLE_SERVICE_ACCOUNT_JSON is empty.")
+
+    # Strip accidental wrapping single/double quotes from env var editors
+    if (text.startswith("'") and text.endswith("'")) or (
+        text.startswith('"') and text.endswith('"') and '"type"' in text
+    ):
+        text = text[1:-1].strip()
+
+    candidates = [text]
+    if not text.startswith("{") and '"type"' in text:
+        candidates.append("{" + text)
+        candidates.append("{" + text + "}")
+    if text.startswith("{") and not text.endswith("}"):
+        candidates.append(text + "}")
+
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # Optional base64-encoded service account JSON
+    try:
+        decoded = base64.b64decode(text).decode("utf-8")
+        parsed = json.loads(decoded)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    raise ValueError(
+        "GOOGLE_SERVICE_ACCOUNT_JSON in Render is invalid JSON. "
+        "Please re-paste the complete credentials/service_account.json file (from opening '{' to closing '}')."
+    )
+
+
 class GSpreadSheetsClient(BaseSheetsClient):
     """Production Google Sheets client backed by gspread + Service Account credentials."""
 
@@ -350,7 +393,7 @@ class GSpreadSheetsClient(BaseSheetsClient):
             import gspread
 
             if self._service_account_json:
-                creds_dict = json.loads(self._service_account_json)
+                creds_dict = parse_service_account_json(self._service_account_json)
                 self._gc = gspread.service_account_from_dict(creds_dict)
             else:
                 self._gc = gspread.service_account(filename=self._service_account_file)
