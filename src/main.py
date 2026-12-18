@@ -20,6 +20,7 @@ from src.sheets_client import (
     BaseSheetsClient,
     GSpreadSheetsClient,
     create_charter_royale_fixture,
+    parse_service_account_json,
 )
 from src.transcribe import download_and_transcribe_voice_note, transcribe_audio_bytes
 
@@ -124,11 +125,21 @@ def create_app(
         return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
 
     @app.get("/health")
-    def health() -> Dict[str, str]:
+    def health() -> Dict[str, object]:
+        creds_ok = True
+        creds_error = ""
+        if cfg.google_service_account_json:
+            try:
+                parse_service_account_json(cfg.google_service_account_json)
+            except Exception as exc:
+                creds_ok = False
+                creds_error = str(exc)
         return {
-            "status": "ok",
+            "status": "ok" if creds_ok else "misconfigured",
             "mode": app.state.mode,
             "sheet_id": cfg.google_sheet_id or "(dry-run-fixture)",
+            "credentials_ok": creds_ok,
+            **({"credentials_error": creds_error} if creds_error else {}),
         }
 
     # ------------------------------------------------------------------
