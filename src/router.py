@@ -106,7 +106,9 @@ AUTONOMOUS ROUTING RULES (BE DECISIVE — FULL WORKING CONTROL):
    - DELETE_ROW: Delete a whole row by name or number! E.g. "Delete the Intimacy and Romance row" -> intent='DELETE_ROW', target_tab='Task Layout', row_label='Intimacy & Romance'.
    - CREATE_TAB: Create a brand-new tab! E.g. "Create a tab called Book Tracker with columns Title, Author, Status" -> intent='CREATE_TAB', new_tab_name='Book Tracker', row_values=['Title', 'Author', 'Status'].
    - RENAME_TAB: Rename an existing tab -> intent='RENAME_TAB', target_tab='Sheet206', new_tab_name='Workout'.
+   - DELETE_TAB: Delete an entire worksheet tab! E.g. "Remove sheet 206" or "Delete the Goa Plan tab" -> intent='DELETE_TAB', target_tab='Sheet206'. (NEVER delete '_Bot_Log'.)
    - ADD_COLUMN: Add a new column header to a tab -> intent='ADD_COLUMN', target_tab='Task Layout', col_header='Priority'.
+   - DELETE_COLUMN: Delete a column by header name -> intent='DELETE_COLUMN', target_tab='Task Layout', col_header='Priority'.
    - CLEAR_CELL: Empty a specific cell -> intent='CLEAR_CELL', target_tab=..., cell_ref=...
 
 4. CELL & DATA INTENTS:
@@ -150,14 +152,32 @@ def resolve_action_dict(
     before_label = str(resolved.get("insert_before_label") or "").strip()
     after_label = str(resolved.get("insert_after_label") or "").strip()
 
-    # 2. Match target_tab case-insensitively against live tabs
+    # 2. Match target_tab case- and space-insensitively against live tabs (e.g. 'sheet 206' -> 'Sheet206')
     live_tabs = sheets.list_tabs()
     if target_tab:
+        norm_target = re.sub(r"\s+", "", target_tab.lower())
         for t in live_tabs:
-            if t.lower() == target_tab.lower():
+            if t.lower() == target_tab.lower() or re.sub(r"\s+", "", t.lower()) == norm_target:
                 target_tab = t
                 resolved["target_tab"] = t
                 break
+
+    # 2b. If model picked DELETE_ROW without a row_index on a "remove/delete sheet/tab ..." prompt, convert to DELETE_TAB
+    if (
+        intent == "DELETE_ROW"
+        and not resolved.get("row_index")
+        and not row_label
+        and re.search(r"\b(sheet|tab)\b", user_message, re.IGNORECASE)
+    ):
+        intent = "DELETE_TAB"
+        resolved["intent"] = "DELETE_TAB"
+        if not target_tab:
+            norm_msg = re.sub(r"\s+", "", user_message.lower())
+            for t in live_tabs:
+                if t != "_Bot_Log" and re.sub(r"\s+", "", t.lower()) in norm_msg:
+                    target_tab = t
+                    resolved["target_tab"] = t
+                    break
 
     # 3. Infer target_tab from row_label or anchor label if omitted
     anchor_probe = row_label or before_label or after_label
@@ -393,4 +413,17 @@ class GeminiRouter:
 
         data = extract_json_object(raw_text)
         normalized = resolve_action_dict(data, sheets, user_message)
-        return SheetAction.model_validate(normalized)
+        try:
+            return SheetAction.model_validate(normalized)
+        except Exception:
+            # Never leak raw Pydantic validation tracebacks to the user
+            reasoning = str(normalized.get("reasoning") or "").strip()
+            hint = f" ({reasoning})" if reasoning else ""
+            return SheetAction(
+                intent=IntentType.CLARIFY,
+                clarify_question=(
+                    f"I wasn't sure of the exact target for that{hint}. "
+                    "Could you rephrase with the tab or row name?"
+                ),
+                confidence=0.2,
+            )

@@ -21,7 +21,9 @@ class IntentType(str, Enum):
     REMOVE_ITEM = "REMOVE_ITEM"
     CREATE_TAB = "CREATE_TAB"
     RENAME_TAB = "RENAME_TAB"
+    DELETE_TAB = "DELETE_TAB"
     ADD_COLUMN = "ADD_COLUMN"
+    DELETE_COLUMN = "DELETE_COLUMN"
     QUERY = "QUERY"
     UNDO_LAST = "UNDO_LAST"
     CLARIFY = "CLARIFY"
@@ -157,9 +159,15 @@ class SheetAction(BaseModel):
         elif self.intent == IntentType.RENAME_TAB:
             if not self.target_tab or not self.new_tab_name:
                 raise ValueError("RENAME_TAB requires target_tab and new_tab_name.")
+        elif self.intent == IntentType.DELETE_TAB:
+            if not self.target_tab:
+                raise ValueError("DELETE_TAB requires target_tab.")
         elif self.intent == IntentType.ADD_COLUMN:
             if not self.target_tab or not self.col_header:
                 raise ValueError("ADD_COLUMN requires target_tab and col_header.")
+        elif self.intent == IntentType.DELETE_COLUMN:
+            if not self.target_tab or not self.col_header:
+                raise ValueError("DELETE_COLUMN requires target_tab and col_header.")
         elif self.intent == IntentType.CLARIFY:
             if not self.clarify_question:
                 self.clarify_question = (

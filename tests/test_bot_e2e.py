@@ -448,6 +448,23 @@ class TestCharterRoyaleScenarios(unittest.TestCase):
         bot.handle_message("+91", "undo")
         self.assertNotIn("Books", self.sheets.list_tabs())
 
+        # DELETE_TAB ("remove sheet 206") + space-tolerant matching + Undo restore
+        self.sheets.create_tab("Sheet206", headers=["Exercise", "Reps"])
+        self.sheets.append_row("Sheet206", ["Burpee", "12"])
+        raw_del = {"intent": "DELETE_ROW", "target_tab": "sheet 206"}
+        resolved_del = resolve_action_dict(raw_del, self.sheets, "remove sheet 206")
+        act_del_tab = SheetAction.model_validate(resolved_del)
+        self.assertEqual(act_del_tab.intent, IntentType.DELETE_TAB)
+        self.assertEqual(act_del_tab.target_tab, "Sheet206")
+        r_del = bot.execute_action(sender="+91", action=act_del_tab, original_message="remove sheet 206")
+        self.assertIn("Deleted tab", r_del)
+        self.assertNotIn("Sheet206", self.sheets.list_tabs())
+
+        # Undo restores Sheet206 and its rows!
+        bot.handle_message("+91", "undo")
+        self.assertIn("Sheet206", self.sheets.list_tabs())
+        self.assertEqual(self.sheets.get_cell_value("Sheet206", "A2"), "Burpee")
+
 
 class TestSecurity(unittest.TestCase):
     """Verify phone whitelist normalization and Twilio HMAC-SHA1 signature validation."""

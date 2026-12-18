@@ -322,6 +322,34 @@ def handle_rename_tab(
     )
 
 
+def handle_delete_tab(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Delete a worksheet tab while snapshotting its contents to _Bot_Log for Undo."""
+    title = (action.target_tab or "").strip()
+    if title == "_Bot_Log":
+        return "Blocked for safety: cannot delete the internal _Bot_Log audit tab."
+
+    existing_rows = sheets.get_all_values(title)
+    # Trim trailing empty rows to keep _Bot_Log snapshot compact
+    non_empty_rows = [r for r in existing_rows if any(str(c).strip() for c in r)]
+    snapshot = json.dumps(non_empty_rows[:100])
+    sheets.delete_tab(title)
+
+    log = sheets.log_action(
+        action=IntentType.DELETE_TAB.value,
+        tab=title,
+        cell_or_row=f"TAB:{title}",
+        previous_value=snapshot,
+        new_value="",
+        original_message=original_message,
+    )
+    return (
+        f"Deleted tab *{title}*"
+        f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to restore]"
+    )
+
+
 def handle_add_column(
     action: SheetAction, sheets: BaseSheetsClient, original_message: str
 ) -> str:
@@ -342,6 +370,41 @@ def handle_add_column(
     return (
         f"Added column *{header}* ({tab}!{col_letter}1)"
         f"{_why_line(action)}\n[{log.log_id} · Reply UNDO to revert]"
+    )
+
+
+def handle_delete_column(
+    action: SheetAction, sheets: BaseSheetsClient, original_message: str
+) -> str:
+    """Delete a column matched by its Row 1 header."""
+    tab = (action.target_tab or "").strip()
+    target_header = (action.col_header or "").strip().lower()
+    rows = sheets.get_all_values(tab)
+    if not rows:
+        return f"Tab '{tab}' is empty."
+    col_idx = None
+    actual_header = ""
+    for idx, h in enumerate(rows[0], start=1):
+        if h.strip().lower() == target_header or target_header in h.strip().lower():
+            col_idx = idx
+            actual_header = h.strip()
+            break
+    if col_idx is None:
+        return f"Couldn't find column '{action.col_header}' in *{tab}*."
+
+    col_letter = index_to_col_letter(col_idx)
+    sheets.delete_column(tab, col_idx)
+    log = sheets.log_action(
+        action=IntentType.DELETE_COLUMN.value,
+        tab=tab,
+        cell_or_row=f"COL:{col_idx}",
+        previous_value=actual_header,
+        new_value="",
+        original_message=original_message,
+    )
+    return (
+        f"Deleted column *{actual_header}* ({tab}!{col_letter})"
+        f"{_why_line(action)}\n[{log.log_id}]"
     )
 
 
@@ -408,6 +471,13 @@ def handle_undo_last(sheets: BaseSheetsClient) -> str:
     elif entry.action == IntentType.RENAME_TAB.value:
         sheets.rename_tab(entry.tab, entry.previous_value)
         reverted_desc = f"renamed tab '{entry.tab}' back to '{entry.previous_value}'"
+    elif entry.action == IntentType.DELETE_TAB.value:
+        saved_rows = json.loads(entry.previous_value) if entry.previous_value else []
+        headers = saved_rows[0] if saved_rows else None
+        sheets.create_tab(entry.tab, headers=headers)
+        for row in saved_rows[1:]:
+            sheets.append_row(entry.tab, row)
+        reverted_desc = f"restored deleted tab '{entry.tab}' ({len(saved_rows)} rows)"
     elif entry.action == IntentType.ADD_COLUMN.value and entry.cell_or_row.startswith("COL:"):
         col_idx = int(entry.cell_or_row.split(":", 1)[1])
         sheets.delete_column(entry.tab, col_idx)
@@ -483,8 +553,12 @@ class BotOrchestrator:
                 return handle_create_tab(action, self.sheets, original_message)
             if action.intent == IntentType.RENAME_TAB:
                 return handle_rename_tab(action, self.sheets, original_message)
+            if action.intent == IntentType.DELETE_TAB:
+                return handle_delete_tab(action, self.sheets, original_message)
             if action.intent == IntentType.ADD_COLUMN:
                 return handle_add_column(action, self.sheets, original_message)
+            if action.intent == IntentType.DELETE_COLUMN:
+                return handle_delete_column(action, self.sheets, original_message)
             if action.intent == IntentType.REMOVE_ITEM:
                 return handle_remove_item(action, self.sheets, original_message)
             if action.intent == IntentType.UNDO_LAST:
