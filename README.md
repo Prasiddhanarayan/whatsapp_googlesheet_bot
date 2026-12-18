@@ -8,7 +8,9 @@ Speak naturally in **English, Hindi, or Hinglish** — without ever naming a tab
 
 ## Demo
 
-> _60-second split-screen demo (Phone Voice PWA on left, live Google Sheet updating on right) — coming in Step 3.21._
+[![Watch the Live Voice-to-Google-Sheets Demo](demo/demo_poster.png)](demo/demo.mp4)
+
+▶️ **[Watch Full Demo Video (`demo/demo.mp4`, 3.8 MB)](demo/demo.mp4)** — live voice & text commands updating a multi-tab Google Sheet in real time with autonomous routing, structural edits, formatting, privacy mode, and 1-tap Undo.
 
 ---
 
@@ -68,6 +70,9 @@ flowchart LR
 
 ```text
 whatsapp-sheets-bot/
+├── demo/
+│   ├── demo.mp4                   # Live voice & text split-screen demo recording
+│   └── demo_poster.png            # Demo thumbnail preview
 ├── src/
 │   ├── static/
 │   │   ├── index.html             # Zero-app Mobile Voice & Text PWA with 1-tap Undo
